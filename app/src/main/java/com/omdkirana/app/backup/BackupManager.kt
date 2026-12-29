@@ -12,6 +12,7 @@ import com.omdkirana.app.core.database.entity.CustomerEntity
 import com.omdkirana.app.core.database.entity.CustomerLedgerEntity
 import com.omdkirana.app.core.database.entity.DailyClosingEntity
 import com.omdkirana.app.core.database.entity.ExpenseEntity
+import com.omdkirana.app.core.database.entity.HeldBillEntity
 import com.omdkirana.app.core.database.entity.PaymentEntity
 import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductBarcodeEntity
@@ -25,6 +26,7 @@ import com.omdkirana.app.core.database.entity.ShopEntity
 import com.omdkirana.app.core.database.entity.StockMovementEntity
 import com.omdkirana.app.core.database.entity.SupplierEntity
 import com.omdkirana.app.core.database.entity.SupplierLedgerEntity
+import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -54,7 +56,7 @@ class BackupManager(
     private val database: KiranaDatabase
 ) {
     companion object {
-        private const val BACKUP_FORMAT_VERSION = 5
+        private const val BACKUP_FORMAT_VERSION = 6
         private const val SALT_BYTES = 16
         private const val IV_BYTES = 12
         private const val PBKDF2_ITERATIONS = 10000
@@ -112,6 +114,8 @@ class BackupManager(
         val products = parseProducts(root.optJSONArray("products") ?: JSONArray(), shop.id)
         val productBarcodes = parseProductBarcodes(root.optJSONArray("productBarcodes") ?: JSONArray(), shop.id)
         val productAliases = parseProductAliases(root.optJSONArray("productAliases") ?: JSONArray(), shop.id)
+        val voiceCorrections = parseVoiceCorrections(root.optJSONArray("voiceCorrections") ?: JSONArray(), shop.id)
+        val heldBills = parseHeldBills(root.optJSONArray("heldBills") ?: JSONArray(), shop.id)
         val customers = parseCustomers(root.optJSONArray("customers") ?: JSONArray(), shop.id)
         val suppliers = parseSuppliers(root.optJSONArray("suppliers") ?: JSONArray(), shop.id)
         val purchases = parsePurchases(root.optJSONArray("purchases") ?: JSONArray(), shop.id)
@@ -142,6 +146,8 @@ class BackupManager(
             products.forEach { database.productDao().upsertProduct(it) }
             productBarcodes.forEach { database.productDao().upsertProductBarcode(it) }
             productAliases.forEach { database.productDao().upsertProductAlias(it) }
+            voiceCorrections.forEach { database.productDao().upsertVoiceCorrection(it) }
+            heldBills.forEach { database.saleDao().upsertHeldBill(it) }
             customers.forEach { database.customerDao().upsertCustomer(it) }
             suppliers.forEach { database.productDao().upsertSupplier(it) }
             purchases.forEach { database.productDao().insertPurchase(it) }
@@ -173,6 +179,8 @@ class BackupManager(
         val products = database.productDao().observeAllProductsIncludingInactive(shopId).first()
         val productBarcodes = database.productDao().getAllProductBarcodesOnce(shopId)
         val productAliases = database.productDao().getAllAliasesOnce(shopId)
+        val voiceCorrections = database.productDao().getAllVoiceCorrectionsOnce(shopId)
+        val heldBills = database.saleDao().getHeldBillsOnce(shopId)
         val customers = database.customerDao().observeCustomers(shopId).first()
         val suppliers = database.productDao().observeSuppliers(shopId).first()
         val purchases = database.productDao().observePurchases(shopId).first()
@@ -280,6 +288,32 @@ class BackupManager(
                         put("normalizedAlias", pa.normalizedAlias)
                         put("languageTag", pa.languageTag)
                         put("createdAt", pa.createdAt)
+                    })
+                }
+            })
+            put("voiceCorrections", JSONArray().apply {
+                voiceCorrections.forEach { vc ->
+                    put(JSONObject().apply {
+                        put("id", vc.id)
+                        put("spokenPhrase", vc.spokenPhrase)
+                        put("normalizedPhrase", vc.normalizedPhrase)
+                        put("chosenProductId", vc.chosenProductId)
+                        put("hitCount", vc.hitCount)
+                        put("lastUsedAt", vc.lastUsedAt)
+                    })
+                }
+            })
+            put("heldBills", JSONArray().apply {
+                heldBills.forEach { hb ->
+                    put(JSONObject().apply {
+                        put("id", hb.id)
+                        put("label", hb.label)
+                        put("customerId", hb.customerId ?: JSONObject.NULL)
+                        put("customerName", hb.customerName)
+                        put("discountPaise", hb.discountPaise)
+                        put("itemsJson", hb.itemsJson)
+                        put("createdAt", hb.createdAt)
+                        put("updatedAt", hb.updatedAt)
                     })
                 }
             })
@@ -577,6 +611,47 @@ class BackupManager(
                     ),
                     languageTag = o.optString("languageTag", "mixed"),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                )
+            )
+        }
+    }
+
+    private fun parseVoiceCorrections(arr: JSONArray, shopId: String) = buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val phrase = o.getString("spokenPhrase")
+            add(
+                VoiceCorrectionEntity(
+                    id = o.getString("id"),
+                    shopId = shopId,
+                    spokenPhrase = phrase,
+                    normalizedPhrase = o.optString(
+                        "normalizedPhrase",
+                        com.omdkirana.app.core.catalog.ProductTextNormalizer.normalize(phrase)
+                    ),
+                    chosenProductId = o.getString("chosenProductId"),
+                    hitCount = o.optInt("hitCount", 1),
+                    lastUsedAt = o.optLong("lastUsedAt", System.currentTimeMillis())
+                )
+            )
+        }
+    }
+
+    private fun parseHeldBills(arr: JSONArray, shopId: String) = buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val custId = if (o.isNull("customerId")) null else o.optString("customerId").ifBlank { null }
+            add(
+                HeldBillEntity(
+                    id = o.getString("id"),
+                    shopId = shopId,
+                    label = o.optString("label", "Held Bill"),
+                    customerId = custId,
+                    customerName = o.optString("customerName", ""),
+                    discountPaise = o.optLong("discountPaise", 0L),
+                    itemsJson = o.getString("itemsJson"),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
                 )
             )
         }

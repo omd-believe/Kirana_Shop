@@ -145,6 +145,32 @@ data class ProductAliasEntity(
 )
 
 @Entity(
+    tableName = "voice_corrections",
+    foreignKeys = [
+        ForeignKey(
+            entity = ProductEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["chosenProductId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["shopId"]),
+        Index(value = ["chosenProductId"]),
+        Index(value = ["shopId", "normalizedPhrase"], unique = true)
+    ]
+)
+data class VoiceCorrectionEntity(
+    @PrimaryKey val id: String,
+    val shopId: String,
+    val spokenPhrase: String,
+    val normalizedPhrase: String,
+    val chosenProductId: String,
+    val hitCount: Int = 1,
+    val lastUsedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
     tableName = "stock_movements",
     indices = [
         Index(value = ["shopId"]),

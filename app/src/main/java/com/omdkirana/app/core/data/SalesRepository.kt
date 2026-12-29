@@ -6,6 +6,7 @@ import com.omdkirana.app.core.common.TimeUtils
 import com.omdkirana.app.core.database.dao.SaleDao
 import com.omdkirana.app.core.database.dao.ShopDao
 import com.omdkirana.app.core.database.entity.CustomerLedgerEntity
+import com.omdkirana.app.core.database.entity.HeldBillEntity
 import com.omdkirana.app.core.database.entity.PaymentEntity
 import com.omdkirana.app.core.database.entity.SaleEntity
 import com.omdkirana.app.core.database.entity.SaleItemEntity
@@ -30,6 +31,15 @@ class SalesRepository(
     private val checkoutMutex = Mutex()
     fun observeRecentSales(shopId: String, limit: Int = 100): Flow<List<SaleEntity>> =
         saleDao.observeRecentSales(shopId, limit)
+
+    fun observeHeldBills(shopId: String): Flow<List<HeldBillEntity>> =
+        saleDao.observeHeldBills(shopId)
+
+    suspend fun saveHeldBill(heldBill: HeldBillEntity) =
+        saleDao.upsertHeldBill(heldBill)
+
+    suspend fun deleteHeldBill(heldBillId: String) =
+        saleDao.deleteHeldBill(heldBillId)
 
     fun observeSalesForCustomer(shopId: String, customerId: String): Flow<List<SaleEntity>> =
         saleDao.observeSalesForCustomer(shopId, customerId)

@@ -4,9 +4,11 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.omdkirana.app.core.common.IdGenerator
 import com.omdkirana.app.core.common.QuantityUtils
 import com.omdkirana.app.core.data.AppContainer
 import com.omdkirana.app.core.database.entity.CustomerEntity
+import com.omdkirana.app.core.database.entity.HeldBillEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.domain.CartItem
 import com.omdkirana.app.core.domain.CheckoutRequest
@@ -34,7 +36,10 @@ data class BillingUiState(
     val scannerPreviewUnknownBarcode: String? = null,
     val voiceStatusMessage: String? = null,
     val voicePendingDisambiguation: VoiceResolution.NeedsDisambiguation? = null,
+    val voicePendingAmbiguousPrice: VoiceResolution.AmbiguousPrice? = null,
     val voiceUnknownQuery: String? = null,
+    val lastTranscript: String? = null,
+    val canUndo: Boolean = false,
     val isCheckingOut: Boolean = false,
     val checkoutError: String? = null
 ) {
@@ -53,17 +58,30 @@ class BillingViewModel(
     private val _uiState = MutableStateFlow(loadDraftCart())
     val uiState: StateFlow<BillingUiState> = _uiState.asStateFlow()
 
+    private var undoSnapshot: BillingUiState? = null
+    private var lastAddedProduct: Pair<ProductEntity, Long>? = null
+
     fun updateSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
     }
 
-    fun addProductToCart(product: ProductEntity, quantityMillis: Long = QuantityUtils.ONE_UNIT_MILLIS) {
+    fun addProductToCart(
+        product: ProductEntity,
+        quantityMillis: Long = QuantityUtils.ONE_UNIT_MILLIS,
+        overrideUnitPricePaise: Long? = null
+    ) {
+        undoSnapshot = _uiState.value
+        lastAddedProduct = product to quantityMillis
         updateAndPersist { state ->
+            val effectivePrice = overrideUnitPricePaise ?: product.sellingPricePaise
             val existing = state.cartItems.find { it.productId == product.id }
             val updated = if (existing != null) {
                 state.cartItems.map { item ->
                     if (item.productId == product.id) {
-                        item.copy(quantityMillis = item.quantityMillis + quantityMillis)
+                        item.copy(
+                            quantityMillis = item.quantityMillis + quantityMillis,
+                            unitPricePaise = overrideUnitPricePaise ?: item.unitPricePaise
+                        )
                     } else item
                 }
             } else {
@@ -71,12 +89,107 @@ class BillingViewModel(
                     productId = product.id,
                     name = product.name,
                     unit = product.unit,
-                    unitPricePaise = product.sellingPricePaise,
+                    unitPricePaise = effectivePrice,
                     purchasePricePaise = product.purchasePricePaise,
                     quantityMillis = quantityMillis
                 )
             }
-            state.copy(cartItems = updated, searchQuery = "", unknownScannedBarcode = null)
+            state.copy(
+                cartItems = updated,
+                searchQuery = "",
+                unknownScannedBarcode = null,
+                canUndo = true
+            )
+        }
+    }
+
+    fun updateItemUnitPrice(productId: String, newUnitPricePaise: Long) {
+        if (newUnitPricePaise < 0L) return
+        undoSnapshot = _uiState.value
+        updateAndPersist { state ->
+            val updated = state.cartItems.map {
+                if (it.productId == productId) it.copy(unitPricePaise = newUnitPricePaise) else it
+            }
+            state.copy(cartItems = updated, canUndo = true)
+        }
+    }
+
+    fun undoLastAction() {
+        val snap = undoSnapshot ?: return
+        undoSnapshot = null
+        updateAndPersist { snap.copy(canUndo = false, voiceStatusMessage = "Undid last change") }
+    }
+
+    fun repeatLastAddedProduct() {
+        val (product, qty) = lastAddedProduct ?: return
+        addProductToCart(product, qty)
+    }
+
+    fun holdCurrentBill(shopId: String, customLabel: String = "") {
+        val state = _uiState.value
+        if (state.cartItems.isEmpty()) return
+        val label = customLabel.ifBlank {
+            state.selectedCustomer?.name?.takeIf { it.isNotBlank() }
+                ?: "${state.cartItems.first().name} (+${(state.cartItems.size - 1).coerceAtLeast(0)})"
+        }
+        val itemsJson = JSONArray().apply {
+            state.cartItems.forEach { item ->
+                put(JSONObject().apply {
+                    put("productId", item.productId)
+                    put("name", item.name)
+                    put("unit", item.unit)
+                    put("unitPricePaise", item.unitPricePaise)
+                    put("purchasePricePaise", item.purchasePricePaise)
+                    put("quantityMillis", item.quantityMillis)
+                    put("discountPaise", item.discountPaise)
+                })
+            }
+        }.toString()
+        val held = HeldBillEntity(
+            id = IdGenerator.newUuid(),
+            shopId = shopId,
+            label = label,
+            customerId = state.selectedCustomer?.id,
+            customerName = state.selectedCustomer?.name.orEmpty(),
+            discountPaise = state.discountPaise,
+            itemsJson = itemsJson
+        )
+        viewModelScope.launch {
+            container.salesRepository.saveHeldBill(held)
+            clearCart()
+            _uiState.update { it.copy(voiceStatusMessage = "Bill held: $label") }
+        }
+    }
+
+    fun resumeHeldBill(held: HeldBillEntity) {
+        viewModelScope.launch {
+            val arr = JSONArray(held.itemsJson)
+            val items = buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        CartItem(
+                            productId = obj.getString("productId"),
+                            name = obj.getString("name"),
+                            unit = obj.getString("unit"),
+                            unitPricePaise = obj.getLong("unitPricePaise"),
+                            purchasePricePaise = obj.optLong("purchasePricePaise", 0L),
+                            quantityMillis = obj.getLong("quantityMillis"),
+                            discountPaise = obj.optLong("discountPaise", 0L)
+                        )
+                    )
+                }
+            }
+            val cust = held.customerId?.let { container.customerRepository.getCustomerById(it) }
+            container.salesRepository.deleteHeldBill(held.id)
+            updateAndPersist {
+                BillingUiState(
+                    cartItems = items,
+                    discountPaise = held.discountPaise,
+                    selectedCustomer = cust,
+                    voiceStatusMessage = "Resumed: ${held.label}"
+                )
+            }
         }
     }
 
@@ -248,23 +361,31 @@ class BillingViewModel(
         viewModelScope.launch {
             val products = container.inventoryRepository.getAllActiveProductsOnce(shopId)
             val aliases = container.inventoryRepository.getAllAliasesOnce(shopId)
-            val resolutions = VoiceBillingProcessor.processTranscript(transcript, products, aliases)
+            val corrections = container.inventoryRepository.getAllVoiceCorrectionsOnce(shopId)
+            val resolutions = VoiceBillingProcessor.processTranscript(transcript, products, aliases, corrections)
             if (resolutions.isEmpty()) {
-                _uiState.update { it.copy(voiceStatusMessage = "Could not parse items from \"$transcript\".") }
+                _uiState.update {
+                    it.copy(lastTranscript = transcript, voiceStatusMessage = "Could not parse items from \"$transcript\".")
+                }
                 return@launch
             }
             val messages = mutableListOf<String>()
             var pendingDisambig: VoiceResolution.NeedsDisambiguation? = null
+            var pendingPrice: VoiceResolution.AmbiguousPrice? = null
             var unknownQuery: String? = null
 
             for (res in resolutions) {
                 when (res) {
                     is VoiceResolution.AddToCart -> {
-                        addProductToCart(res.product, res.quantityMillis)
+                        addProductToCart(res.product, res.quantityMillis, res.overrideUnitPricePaise)
                         messages.add(res.displayMessage)
                     }
                     is VoiceResolution.UpdateCartQuantity -> {
                         updateItemQuantity(res.product.id, res.quantityMillis)
+                        messages.add(res.displayMessage)
+                    }
+                    is VoiceResolution.UpdateCartPrice -> {
+                        updateItemUnitPrice(res.product.id, res.newUnitPricePaise)
                         messages.add(res.displayMessage)
                     }
                     is VoiceResolution.RemoveFromCart -> {
@@ -274,6 +395,9 @@ class BillingViewModel(
                     is VoiceResolution.NeedsDisambiguation -> {
                         if (pendingDisambig == null) pendingDisambig = res
                     }
+                    is VoiceResolution.AmbiguousPrice -> {
+                        if (pendingPrice == null) pendingPrice = res
+                    }
                     is VoiceResolution.UnknownProduct -> {
                         if (unknownQuery == null) unknownQuery = res.query
                         messages.add("Not found: ${res.query}")
@@ -281,19 +405,48 @@ class BillingViewModel(
                     is VoiceResolution.UnitMismatch -> {
                         messages.add("${res.product.name} is sold in ${res.productUnit}, not ${res.requestedUnit}.")
                     }
+                    is VoiceResolution.ApplyDiscount -> {
+                        val sub = _uiState.value.subtotalPaise
+                        val disc = res.amountPaise ?: res.percent?.let { (sub * it) / 100L } ?: 0L
+                        setDiscountPaise(disc)
+                        messages.add("Discount applied")
+                    }
+                    is VoiceResolution.SelectCustomer -> {
+                        messages.add("Tap Customer chip to confirm \"${res.customerQuery}\"")
+                    }
+                    is VoiceResolution.SelectPayment -> {
+                        messages.add("Proceed to Checkout to pay via ${res.method}")
+                    }
+                    VoiceResolution.UndoLast -> {
+                        undoLastAction()
+                        messages.add("Undid last action")
+                    }
+                    VoiceResolution.RepeatLast -> {
+                        repeatLastAddedProduct()
+                        messages.add("Repeated last item")
+                    }
+                    VoiceResolution.HoldBill -> {
+                        holdCurrentBill(shopId)
+                        messages.add("Held current bill")
+                    }
+                    VoiceResolution.ResumeBill -> {
+                        messages.add("Tap Held Bills to resume")
+                    }
                 }
             }
             _uiState.update {
                 it.copy(
+                    lastTranscript = transcript,
                     voiceStatusMessage = messages.joinToString(" • ").ifBlank { null },
                     voicePendingDisambiguation = pendingDisambig,
+                    voicePendingAmbiguousPrice = pendingPrice,
                     voiceUnknownQuery = unknownQuery
                 )
             }
         }
     }
 
-    fun resolveVoiceDisambiguation(product: ProductEntity) {
+    fun resolveVoiceDisambiguation(shopId: String, product: ProductEntity) {
         val pending = _uiState.value.voicePendingDisambiguation ?: return
         val convertedMillis = QuantityUtils.convertToProductUnitMillis(
             quantityMillis = pending.quantityMillis,
@@ -309,9 +462,12 @@ class BillingViewModel(
             }
             return
         }
+        viewModelScope.launch {
+            container.inventoryRepository.recordConfirmedVoiceCorrection(shopId, pending.query, product.id)
+        }
         when (pending.intentType) {
             VoiceResolutionIntentType.ADD -> {
-                addProductToCart(product, convertedMillis)
+                addProductToCart(product, convertedMillis, pending.spokenPricePaise)
                 _uiState.update {
                     it.copy(
                         voicePendingDisambiguation = null,
@@ -340,11 +496,28 @@ class BillingViewModel(
         }
     }
 
+    fun resolveAmbiguousPrice(isPerUnit: Boolean) {
+        val pending = _uiState.value.voicePendingAmbiguousPrice ?: return
+        val unitPrice = if (isPerUnit) {
+            pending.spokenAmountPaise
+        } else {
+            (pending.spokenAmountPaise * 1000L) / pending.quantityMillis.coerceAtLeast(1L)
+        }
+        addProductToCart(pending.product, pending.quantityMillis, overrideUnitPricePaise = unitPrice)
+        _uiState.update {
+            it.copy(
+                voicePendingAmbiguousPrice = null,
+                voiceStatusMessage = "Added ${QuantityUtils.formatQuantity(pending.quantityMillis, pending.product.unit)} ${pending.product.name}"
+            )
+        }
+    }
+
     fun dismissVoicePrompts() {
         _uiState.update {
             it.copy(
                 voiceStatusMessage = null,
                 voicePendingDisambiguation = null,
+                voicePendingAmbiguousPrice = null,
                 voiceUnknownQuery = null
             )
         }

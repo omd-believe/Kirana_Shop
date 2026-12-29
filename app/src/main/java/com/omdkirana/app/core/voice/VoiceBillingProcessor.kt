@@ -2,9 +2,11 @@ package com.omdkirana.app.core.voice
 
 import com.omdkirana.app.core.catalog.ProductMatchResult
 import com.omdkirana.app.core.catalog.ProductMatcher
+import com.omdkirana.app.core.catalog.ProductTextNormalizer
 import com.omdkirana.app.core.common.QuantityUtils
 import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
+import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
 
 enum class VoiceResolutionIntentType { ADD, REMOVE, UPDATE_QTY }
 
@@ -12,12 +14,19 @@ sealed class VoiceResolution {
     data class AddToCart(
         val product: ProductEntity,
         val quantityMillis: Long,
+        val overrideUnitPricePaise: Long? = null,
         val displayMessage: String
     ) : VoiceResolution()
 
     data class UpdateCartQuantity(
         val product: ProductEntity,
         val quantityMillis: Long,
+        val displayMessage: String
+    ) : VoiceResolution()
+
+    data class UpdateCartPrice(
+        val product: ProductEntity,
+        val newUnitPricePaise: Long,
         val displayMessage: String
     ) : VoiceResolution()
 
@@ -30,9 +39,17 @@ sealed class VoiceResolution {
         val query: String,
         val quantityMillis: Long,
         val requestedUnit: String?,
+        val spokenPricePaise: Long? = null,
+        val spokenPriceMode: SpokenPriceMode = SpokenPriceMode.NONE,
         val intentType: VoiceResolutionIntentType,
         val candidates: List<ProductEntity>,
         val reason: String
+    ) : VoiceResolution()
+
+    data class AmbiguousPrice(
+        val product: ProductEntity,
+        val quantityMillis: Long,
+        val spokenAmountPaise: Long
     ) : VoiceResolution()
 
     data class UnknownProduct(
@@ -46,46 +63,79 @@ sealed class VoiceResolution {
         val requestedUnit: String,
         val productUnit: String
     ) : VoiceResolution()
+
+    data class SelectCustomer(val customerQuery: String) : VoiceResolution()
+    data class SelectPayment(val method: String) : VoiceResolution()
+    data class ApplyDiscount(val amountPaise: Long? = null, val percent: Int? = null) : VoiceResolution()
+    object RepeatLast : VoiceResolution()
+    object UndoLast : VoiceResolution()
+    object HoldBill : VoiceResolution()
+    object ResumeBill : VoiceResolution()
 }
 
 /**
- * Resolves parsed voice intents against local Room products and aliases.
- * Never invents prices, never silently picks ambiguous variants, and never commits sales.
+ * Resolves parsed voice intents against local Room products, aliases, and confirmed shop corrections.
+ * Never invents prices, never silently picks ambiguous variants, never overwrites catalogue prices,
+ * and never commits sales.
  */
 object VoiceBillingProcessor {
 
     fun processTranscript(
         transcript: String,
         products: List<ProductEntity>,
-        aliases: List<ProductAliasEntity>
+        aliases: List<ProductAliasEntity>,
+        voiceCorrections: List<VoiceCorrectionEntity> = emptyList()
     ): List<VoiceResolution> {
         val intents = VoiceIntentParser.parse(transcript)
-        return intents.mapNotNull { intent ->
+        return intents.map { intent ->
             when (intent) {
                 is VoiceIntent.AddItem -> resolveMatch(
                     query = intent.productQuery,
                     quantityMillis = intent.quantityMillis,
                     requestedUnit = intent.unit,
+                    spokenPricePaise = intent.spokenPricePaise,
+                    spokenPriceMode = intent.spokenPriceMode,
                     intentType = VoiceResolutionIntentType.ADD,
                     products = products,
-                    aliases = aliases
+                    aliases = aliases,
+                    voiceCorrections = voiceCorrections
                 )
                 is VoiceIntent.UpdateQuantity -> resolveMatch(
                     query = intent.productQuery,
                     quantityMillis = intent.quantityMillis,
                     requestedUnit = intent.unit,
+                    spokenPricePaise = null,
+                    spokenPriceMode = SpokenPriceMode.NONE,
                     intentType = VoiceResolutionIntentType.UPDATE_QTY,
                     products = products,
-                    aliases = aliases
+                    aliases = aliases,
+                    voiceCorrections = voiceCorrections
+                )
+                is VoiceIntent.UpdatePrice -> resolvePriceUpdate(
+                    query = intent.productQuery,
+                    pricePaise = intent.pricePaise,
+                    products = products,
+                    aliases = aliases,
+                    voiceCorrections = voiceCorrections
                 )
                 is VoiceIntent.RemoveItem -> resolveMatch(
                     query = intent.productQuery,
                     quantityMillis = QuantityUtils.ONE_UNIT_MILLIS,
                     requestedUnit = null,
+                    spokenPricePaise = null,
+                    spokenPriceMode = SpokenPriceMode.NONE,
                     intentType = VoiceResolutionIntentType.REMOVE,
                     products = products,
-                    aliases = aliases
+                    aliases = aliases,
+                    voiceCorrections = voiceCorrections
                 )
+                is VoiceIntent.SelectCustomer -> VoiceResolution.SelectCustomer(intent.customerQuery)
+                is VoiceIntent.SelectPayment -> VoiceResolution.SelectPayment(intent.method)
+                is VoiceIntent.ApplyDiscount -> VoiceResolution.ApplyDiscount(intent.amountPaise, intent.percent)
+                VoiceIntent.RepeatLast -> VoiceResolution.RepeatLast
+                VoiceIntent.UndoLast -> VoiceResolution.UndoLast
+                VoiceIntent.HoldBill -> VoiceResolution.HoldBill
+                VoiceIntent.ResumeBill -> VoiceResolution.ResumeBill
                 is VoiceIntent.Unknown -> VoiceResolution.UnknownProduct(
                     query = intent.rawClause,
                     quantityMillis = QuantityUtils.ONE_UNIT_MILLIS,
@@ -95,15 +145,62 @@ object VoiceBillingProcessor {
         }
     }
 
+    private fun matchWithCorrections(
+        query: String,
+        products: List<ProductEntity>,
+        aliases: List<ProductAliasEntity>,
+        voiceCorrections: List<VoiceCorrectionEntity>
+    ): ProductMatchResult {
+        val norm = ProductTextNormalizer.normalize(query)
+        val correction = voiceCorrections.firstOrNull { it.normalizedPhrase == norm }
+        if (correction != null) {
+            val chosen = products.firstOrNull { it.isActive && it.id == correction.chosenProductId }
+            if (chosen != null) {
+                return ProductMatchResult.ExactSingle(chosen, 1.0, "confirmed_correction")
+            }
+        }
+        return ProductMatcher.match(query, products, aliases)
+    }
+
+    private fun resolvePriceUpdate(
+        query: String,
+        pricePaise: Long,
+        products: List<ProductEntity>,
+        aliases: List<ProductAliasEntity>,
+        voiceCorrections: List<VoiceCorrectionEntity>
+    ): VoiceResolution {
+        return when (val match = matchWithCorrections(query, products, aliases, voiceCorrections)) {
+            is ProductMatchResult.ExactSingle -> VoiceResolution.UpdateCartPrice(
+                product = match.product,
+                newUnitPricePaise = pricePaise,
+                displayMessage = "Bill price for ${match.product.name} set to ₹${pricePaise / 100}"
+            )
+            is ProductMatchResult.AmbiguousVariants -> VoiceResolution.NeedsDisambiguation(
+                query = query,
+                quantityMillis = QuantityUtils.ONE_UNIT_MILLIS,
+                requestedUnit = null,
+                spokenPricePaise = pricePaise,
+                spokenPriceMode = SpokenPriceMode.PER_UNIT,
+                intentType = VoiceResolutionIntentType.ADD,
+                candidates = match.candidates,
+                reason = match.reason
+            )
+            is ProductMatchResult.NotFound -> VoiceResolution.UnknownProduct(query, QuantityUtils.ONE_UNIT_MILLIS, null)
+        }
+    }
+
     private fun resolveMatch(
         query: String,
         quantityMillis: Long,
         requestedUnit: String?,
+        spokenPricePaise: Long?,
+        spokenPriceMode: SpokenPriceMode,
         intentType: VoiceResolutionIntentType,
         products: List<ProductEntity>,
-        aliases: List<ProductAliasEntity>
+        aliases: List<ProductAliasEntity>,
+        voiceCorrections: List<VoiceCorrectionEntity>
     ): VoiceResolution {
-        return when (val match = ProductMatcher.match(query, products, aliases)) {
+        return when (val match = matchWithCorrections(query, products, aliases, voiceCorrections)) {
             is ProductMatchResult.ExactSingle -> {
                 val product = match.product
                 if (intentType == VoiceResolutionIntentType.REMOVE) {
@@ -119,11 +216,30 @@ object VoiceBillingProcessor {
                     productUnit = product.unit
                 )
 
+                // If price was spoken without clear per-unit vs total indicator and qty != 1, ask!
+                if (spokenPricePaise != null && spokenPriceMode == SpokenPriceMode.AMBIGUOUS &&
+                    convertedMillis != QuantityUtils.ONE_UNIT_MILLIS
+                ) {
+                    return VoiceResolution.AmbiguousPrice(
+                        product = product,
+                        quantityMillis = convertedMillis,
+                        spokenAmountPaise = spokenPricePaise
+                    )
+                }
+
+                val overrideUnitPrice = when {
+                    spokenPricePaise == null -> null
+                    spokenPriceMode == SpokenPriceMode.PER_UNIT || convertedMillis == QuantityUtils.ONE_UNIT_MILLIS -> spokenPricePaise
+                    spokenPriceMode == SpokenPriceMode.TOTAL ->
+                        (spokenPricePaise * 1000L) / convertedMillis.coerceAtLeast(1L)
+                    else -> null
+                }
+
                 val qtyLabel = QuantityUtils.formatQuantity(convertedMillis, product.unit)
                 if (intentType == VoiceResolutionIntentType.UPDATE_QTY) {
                     VoiceResolution.UpdateCartQuantity(product, convertedMillis, "Set ${product.name} → $qtyLabel")
                 } else {
-                    VoiceResolution.AddToCart(product, convertedMillis, "Added $qtyLabel ${product.name}")
+                    VoiceResolution.AddToCart(product, convertedMillis, overrideUnitPrice, "Added $qtyLabel ${product.name}")
                 }
             }
             is ProductMatchResult.AmbiguousVariants -> {
@@ -131,6 +247,8 @@ object VoiceBillingProcessor {
                     query = query,
                     quantityMillis = quantityMillis,
                     requestedUnit = requestedUnit,
+                    spokenPricePaise = spokenPricePaise,
+                    spokenPriceMode = spokenPriceMode,
                     intentType = intentType,
                     candidates = match.candidates,
                     reason = match.reason

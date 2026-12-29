@@ -16,6 +16,7 @@ import com.omdkirana.app.core.database.entity.PurchaseItemEntity
 import com.omdkirana.app.core.database.entity.StockMovementEntity
 import com.omdkirana.app.core.database.entity.SupplierEntity
 import com.omdkirana.app.core.database.entity.SupplierLedgerEntity
+import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -149,6 +150,19 @@ interface ProductDao {
 
     @Query("DELETE FROM product_aliases WHERE id = :aliasId")
     suspend fun deleteProductAlias(aliasId: String)
+
+    // Shop-Adaptive Confirmed Voice Corrections
+    @Query("SELECT * FROM voice_corrections WHERE shopId = :shopId ORDER BY hitCount DESC, lastUsedAt DESC")
+    suspend fun getAllVoiceCorrectionsOnce(shopId: String): List<VoiceCorrectionEntity>
+
+    @Query("SELECT * FROM voice_corrections WHERE shopId = :shopId AND normalizedPhrase = :normalizedPhrase LIMIT 1")
+    suspend fun findVoiceCorrection(shopId: String, normalizedPhrase: String): VoiceCorrectionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertVoiceCorrection(correction: VoiceCorrectionEntity)
+
+    @Query("DELETE FROM voice_corrections WHERE id = :correctionId")
+    suspend fun deleteVoiceCorrection(correctionId: String)
 
     @Query("UPDATE products SET isActive = :active, updatedAt = :now WHERE id = :productId")
     suspend fun setProductActive(productId: String, active: Boolean, now: Long = System.currentTimeMillis())

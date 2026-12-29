@@ -18,6 +18,7 @@ import com.omdkirana.app.core.database.entity.StockMovementEntity
 import com.omdkirana.app.core.database.entity.SupplierEntity
 import com.omdkirana.app.core.database.entity.SupplierLedgerEntity
 import com.omdkirana.app.core.database.entity.SyncQueueEntity
+import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
 import com.omdkirana.app.core.domain.PurchaseCartItem
 import com.omdkirana.app.core.domain.StockMovementType
 import kotlinx.coroutines.flow.Flow
@@ -164,6 +165,39 @@ class InventoryRepository(
 
     suspend fun deleteProductAlias(aliasId: String) {
         productDao.deleteProductAlias(aliasId)
+    }
+
+    suspend fun getAllVoiceCorrectionsOnce(shopId: String): List<VoiceCorrectionEntity> =
+        productDao.getAllVoiceCorrectionsOnce(shopId)
+
+    /**
+     * Records a shop-isolated confirmed voice correction ONLY after explicit shopkeeper confirmation.
+     * Never alters original product names or leaks across shops.
+     */
+    suspend fun recordConfirmedVoiceCorrection(
+        shopId: String,
+        spokenPhrase: String,
+        chosenProductId: String
+    ) {
+        val clean = spokenPhrase.trim()
+        val norm = ProductTextNormalizer.normalize(clean)
+        if (clean.isEmpty() || norm.isEmpty()) return
+        val existing = productDao.findVoiceCorrection(shopId, norm)
+        val now = System.currentTimeMillis()
+        val updated = if (existing != null && existing.chosenProductId == chosenProductId) {
+            existing.copy(hitCount = existing.hitCount + 1, lastUsedAt = now)
+        } else {
+            VoiceCorrectionEntity(
+                id = existing?.id ?: IdGenerator.newUuid(),
+                shopId = shopId,
+                spokenPhrase = clean,
+                normalizedPhrase = norm,
+                chosenProductId = chosenProductId,
+                hitCount = 1,
+                lastUsedAt = now
+            )
+        }
+        productDao.upsertVoiceCorrection(updated)
     }
 
     suspend fun findByBarcode(shopId: String, barcode: String): ProductEntity? {

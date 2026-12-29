@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import com.omdkirana.app.core.database.entity.CustomerEntity
 import com.omdkirana.app.core.database.entity.CustomerLedgerEntity
+import com.omdkirana.app.core.database.entity.HeldBillEntity
 import com.omdkirana.app.core.database.entity.PaymentEntity
 import com.omdkirana.app.core.database.entity.SaleEntity
 import com.omdkirana.app.core.database.entity.SaleItemEntity
@@ -107,6 +108,18 @@ interface SaleDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSale(sale: SaleEntity)
+
+    @Query("SELECT * FROM held_bills WHERE shopId = :shopId ORDER BY updatedAt DESC")
+    fun observeHeldBills(shopId: String): Flow<List<HeldBillEntity>>
+
+    @Query("SELECT * FROM held_bills WHERE shopId = :shopId ORDER BY updatedAt DESC")
+    suspend fun getHeldBillsOnce(shopId: String): List<HeldBillEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHeldBill(heldBill: HeldBillEntity)
+
+    @Query("DELETE FROM held_bills WHERE id = :heldBillId")
+    suspend fun deleteHeldBill(heldBillId: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSaleItems(items: List<SaleItemEntity>)

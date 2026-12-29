@@ -20,6 +20,7 @@ import com.omdkirana.app.core.database.entity.CustomerLedgerEntity
 import com.omdkirana.app.core.database.entity.DailyClosingEntity
 import com.omdkirana.app.core.database.entity.DeviceEntity
 import com.omdkirana.app.core.database.entity.ExpenseEntity
+import com.omdkirana.app.core.database.entity.HeldBillEntity
 import com.omdkirana.app.core.database.entity.PaymentEntity
 import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductBarcodeEntity
@@ -35,6 +36,7 @@ import com.omdkirana.app.core.database.entity.SupplierEntity
 import com.omdkirana.app.core.database.entity.SupplierLedgerEntity
 import com.omdkirana.app.core.database.entity.SyncQueueEntity
 import com.omdkirana.app.core.database.entity.UserEntity
+import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
 
 @Database(
     entities = [
@@ -46,6 +48,7 @@ import com.omdkirana.app.core.database.entity.UserEntity
         ProductEntity::class,
         ProductBarcodeEntity::class,
         ProductAliasEntity::class,
+        VoiceCorrectionEntity::class,
         CategoryEntity::class,
         CustomerEntity::class,
         SupplierEntity::class,
@@ -59,11 +62,12 @@ import com.omdkirana.app.core.database.entity.UserEntity
         SupplierLedgerEntity::class,
         ExpenseEntity::class,
         DailyClosingEntity::class,
+        HeldBillEntity::class,
         SyncQueueEntity::class,
         AuditLogEntity::class,
         AppSettingsEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class KiranaDatabase : RoomDatabase() {
@@ -185,6 +189,48 @@ abstract class KiranaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `voice_corrections` (
+                        `id` TEXT NOT NULL,
+                        `shopId` TEXT NOT NULL,
+                        `spokenPhrase` TEXT NOT NULL,
+                        `normalizedPhrase` TEXT NOT NULL,
+                        `chosenProductId` TEXT NOT NULL,
+                        `hitCount` INTEGER NOT NULL,
+                        `lastUsedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`chosenProductId`) REFERENCES `products`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_voice_corrections_shopId` ON `voice_corrections` (`shopId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_voice_corrections_chosenProductId` ON `voice_corrections` (`chosenProductId`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_voice_corrections_shopId_normalizedPhrase` ON `voice_corrections` (`shopId`, `normalizedPhrase`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `held_bills` (
+                        `id` TEXT NOT NULL,
+                        `shopId` TEXT NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `customerId` TEXT,
+                        `customerName` TEXT NOT NULL,
+                        `discountPaise` INTEGER NOT NULL,
+                        `itemsJson` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_held_bills_shopId` ON `held_bills` (`shopId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_held_bills_updatedAt` ON `held_bills` (`updatedAt`)")
+            }
+        }
+
         /**
          * Explicit migration registry. Never use fallbackToDestructiveMigration in production.
          */
@@ -192,7 +238,8 @@ abstract class KiranaDatabase : RoomDatabase() {
             MIGRATION_1_2,
             MIGRATION_2_3,
             MIGRATION_3_4,
-            MIGRATION_4_5
+            MIGRATION_4_5,
+            MIGRATION_5_6
         )
 
         fun getInstance(context: Context): KiranaDatabase {

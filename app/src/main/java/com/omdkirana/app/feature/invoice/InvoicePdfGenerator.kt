@@ -1,5 +1,6 @@
 package com.omdkirana.app.feature.invoice
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -16,52 +17,91 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
+/**
+ * Generates clean, paginated A4 PDF invoices from persisted sale & sale-item snapshots.
+ * Supports Devanagari (Marathi/Hindi) and English text, wrapped item names, and right-aligned amounts.
+ */
 class InvoicePdfGenerator(private val context: Context) {
+
+    companion object {
+        const val PAGE_WIDTH = 595
+        const val PAGE_HEIGHT = 842
+        private const val MARGIN_X = 36f
+        private const val BOTTOM_SAFE_Y = PAGE_HEIGHT - 54f
+    }
 
     suspend fun generateInvoicePdf(details: InvoiceDetails): File = withContext(Dispatchers.IO) {
         val invoicesDir = File(context.filesDir, "invoices").apply { mkdirs() }
         val file = File(invoicesDir, "${details.sale.invoiceNumber}.pdf")
 
-        val pageWidth = 420 // Clean A5-like width for mobile & WhatsApp viewing
-        val rowHeight = 20
-        val baseHeight = 280 + (details.items.size * rowHeight) + (details.payments.size * 18)
-        val pageHeight = baseHeight.coerceAtLeast(420)
-
         val document = PdfDocument()
-        val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, 1).create()
-        val page = document.startPage(pageInfo)
-        val canvas = page.canvas
+        var pageNumber = 1
+        var page = document.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
+        var canvas = page.canvas
 
-        val titlePaint = Paint().apply {
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#172B27")
-            textSize = 18f
+            textSize = 20f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        val headerPaint = Paint().apply {
+        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#18231F")
             textSize = 12f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        val bodyPaint = Paint().apply {
+        val headerRightPaint = Paint(headerPaint).apply {
+            textAlign = Paint.Align.RIGHT
+        }
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#18231F")
             textSize = 11f
         }
-        val mutedPaint = Paint().apply {
+        val bodyRightPaint = Paint(bodyPaint).apply {
+            textAlign = Paint.Align.RIGHT
+        }
+        val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#78817C")
             textSize = 10f
         }
         val linePaint = Paint().apply {
-            color = Color.parseColor("#E7EAE6")
+            color = Color.parseColor("#D6DCD4")
             strokeWidth = 1f
         }
 
-        var y = 32f
-        val left = 24f
-        val right = pageWidth - 24f
+        val left = MARGIN_X
+        val right = PAGE_WIDTH - MARGIN_X
+        val colQtyRight = 360f
+        val colRateRight = 460f
+        val colAmtRight = right
+        val maxItemWidth = 250f
+        var y = 44f
+
+        fun drawTableHeader() {
+            canvas.drawText("Item", left, y, headerPaint)
+            canvas.drawText("Qty", colQtyRight, y, headerRightPaint)
+            canvas.drawText("Rate", colRateRight, y, headerRightPaint)
+            canvas.drawText("Amount", colAmtRight, y, headerRightPaint)
+            y += 8f
+            canvas.drawLine(left, y, right, y, linePaint)
+            y += 16f
+        }
+
+        fun ensureSpace(neededHeight: Float, redrawTableHeader: Boolean = false) {
+            if (y + neededHeight > BOTTOM_SAFE_Y) {
+                document.finishPage(page)
+                pageNumber++
+                page = document.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
+                canvas = page.canvas
+                y = 44f
+                canvas.drawText("${details.shop.name} • ${details.sale.invoiceNumber} (Page $pageNumber)", left, y, mutedPaint)
+                y += 18f
+                if (redrawTableHeader) drawTableHeader()
+            }
+        }
 
         // Shop Header
         canvas.drawText(details.shop.name, left, y, titlePaint)
-        y += 16f
+        y += 18f
         if (details.shop.address.isNotBlank()) {
             canvas.drawText(details.shop.address, left, y, mutedPaint)
             y += 14f
@@ -72,68 +112,95 @@ class InvoicePdfGenerator(private val context: Context) {
         }
         y += 6f
         canvas.drawLine(left, y, right, y, linePaint)
-        y += 18f
+        y += 20f
 
-        // Invoice Meta
+        // Invoice Meta & Payment Status
+        val paymentStatus = when {
+            details.sale.creditAmountPaise <= 0L -> "PAID"
+            details.sale.paidAmountPaise > 0L -> "PARTIALLY PAID"
+            else -> "CREDIT SALE"
+        }
         canvas.drawText("Invoice: ${details.sale.invoiceNumber}", left, y, headerPaint)
-        y += 15f
+        canvas.drawText("Status: $paymentStatus", right, y, headerRightPaint)
+        y += 16f
         canvas.drawText("Date: ${TimeUtils.formatDateTime(details.sale.createdAt)}", left, y, bodyPaint)
-        y += 15f
+        y += 16f
         if (details.sale.customerNameSnapshot.isNotBlank()) {
             canvas.drawText("Customer: ${details.sale.customerNameSnapshot}", left, y, bodyPaint)
-            y += 15f
+            y += 16f
         }
         y += 6f
         canvas.drawLine(left, y, right, y, linePaint)
         y += 16f
 
-        // Items Header
-        canvas.drawText("Item", left, y, headerPaint)
-        canvas.drawText("Qty", 210f, y, headerPaint)
-        canvas.drawText("Rate", 275f, y, headerPaint)
-        canvas.drawText("Total", 345f, y, headerPaint)
-        y += 8f
-        canvas.drawLine(left, y, right, y, linePaint)
-        y += 16f
+        drawTableHeader()
 
+        // Item Rows (using historical snapshots; wrapped cleanly)
         details.items.forEach { item ->
-            val name = if (item.productNameSnapshot.length > 26) {
-                item.productNameSnapshot.take(25) + "…"
-            } else item.productNameSnapshot
-            canvas.drawText(name, left, y, bodyPaint)
-            canvas.drawText(QuantityUtils.formatQuantity(item.quantityMillis, item.unitSnapshot), 210f, y, bodyPaint)
-            canvas.drawText(MoneyUtils.formatPaise(item.unitPricePaiseSnapshot), 275f, y, bodyPaint)
-            canvas.drawText(MoneyUtils.formatPaise(item.lineTotalPaise), 345f, y, bodyPaint)
-            y += rowHeight.toFloat()
+            val wrappedLines = wrapText(item.productNameSnapshot, bodyPaint, maxItemWidth)
+            val rowHeight = (wrappedLines.size * 15f) + 6f
+            ensureSpace(rowHeight, redrawTableHeader = true)
+
+            val qtyText = QuantityUtils.formatQuantity(item.quantityMillis, item.unitSnapshot)
+            val rateText = "${MoneyUtils.formatPaise(item.unitPricePaiseSnapshot)}/${item.unitSnapshot}"
+            val amtText = MoneyUtils.formatPaise(item.lineTotalPaise)
+
+            wrappedLines.forEachIndexed { idx, line ->
+                canvas.drawText(line, left, y + (idx * 14f), bodyPaint)
+            }
+            canvas.drawText(qtyText, colQtyRight, y, bodyRightPaint)
+            canvas.drawText(rateText, colRateRight, y, bodyRightPaint)
+            canvas.drawText(amtText, colAmtRight, y, bodyRightPaint)
+            y += rowHeight
         }
 
-        y += 4f
+        ensureSpace(140f)
+        y += 6f
         canvas.drawLine(left, y, right, y, linePaint)
         y += 18f
 
         // Totals
-        canvas.drawText("Subtotal:", 230f, y, bodyPaint)
-        canvas.drawText(MoneyUtils.formatPaise(details.sale.subtotalPaise), 345f, y, bodyPaint)
+        canvas.drawText("Subtotal", 360f, y, bodyPaint)
+        canvas.drawText(MoneyUtils.formatPaise(details.sale.subtotalPaise), colAmtRight, y, bodyRightPaint)
         y += 16f
         if (details.sale.discountPaise > 0L) {
-            canvas.drawText("Discount:", 230f, y, bodyPaint)
-            canvas.drawText("-${MoneyUtils.formatPaise(details.sale.discountPaise)}", 345f, y, bodyPaint)
+            canvas.drawText("Discount", 360f, y, bodyPaint)
+            canvas.drawText("-${MoneyUtils.formatPaise(details.sale.discountPaise)}", colAmtRight, y, bodyRightPaint)
             y += 16f
         }
-        canvas.drawText("Grand Total:", 230f, y, titlePaint.apply { textSize = 14f })
-        canvas.drawText(MoneyUtils.formatPaise(details.sale.totalAmountPaise), 345f, y, titlePaint)
-        y += 22f
+        val grandPaint = Paint(titlePaint).apply { textSize = 14f }
+        val grandRightPaint = Paint(grandPaint).apply { textAlign = Paint.Align.RIGHT }
+        canvas.drawText("Grand Total", 360f, y, grandPaint)
+        canvas.drawText(MoneyUtils.formatPaise(details.sale.totalAmountPaise), colAmtRight, y, grandRightPaint)
+        y += 18f
+
+        canvas.drawText("Amount Paid", 360f, y, bodyPaint)
+        canvas.drawText(MoneyUtils.formatPaise(details.sale.paidAmountPaise), colAmtRight, y, bodyRightPaint)
+        y += 16f
+        if (details.sale.creditAmountPaise > 0L) {
+            canvas.drawText("Balance Due (Khata)", 360f, y, headerPaint)
+            canvas.drawText(MoneyUtils.formatPaise(details.sale.creditAmountPaise), colAmtRight, y, headerRightPaint)
+            y += 18f
+        }
 
         // Payment Breakdown
-        canvas.drawText("Payments:", left, y, headerPaint)
+        y += 8f
+        canvas.drawLine(left, y, right, y, linePaint)
+        y += 16f
+        canvas.drawText("Payment Details", left, y, headerPaint)
         y += 15f
-        details.payments.forEach { p ->
-            canvas.drawText("${p.method}: ${MoneyUtils.formatPaise(p.amountPaise)}", left, y, bodyPaint)
+        if (details.payments.isEmpty() && details.sale.creditAmountPaise > 0L) {
+            canvas.drawText("Credit / Khata: ${MoneyUtils.formatPaise(details.sale.creditAmountPaise)}", left, y, bodyPaint)
             y += 14f
-        }
-        if (details.sale.creditAmountPaise > 0L) {
-            canvas.drawText("Khata (Credit): ${MoneyUtils.formatPaise(details.sale.creditAmountPaise)}", left, y, bodyPaint)
-            y += 14f
+        } else {
+            details.payments.forEach { p ->
+                canvas.drawText("${p.method}: ${MoneyUtils.formatPaise(p.amountPaise)}", left, y, bodyPaint)
+                y += 14f
+            }
+            if (details.sale.creditAmountPaise > 0L) {
+                canvas.drawText("Khata (Credit): ${MoneyUtils.formatPaise(details.sale.creditAmountPaise)}", left, y, bodyPaint)
+                y += 14f
+            }
         }
 
         y += 16f
@@ -148,6 +215,24 @@ class InvoicePdfGenerator(private val context: Context) {
         file
     }
 
+    private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> {
+        if (paint.measureText(text) <= maxWidth) return listOf(text)
+        val words = text.split(Regex("\\s+"))
+        val lines = mutableListOf<String>()
+        var current = StringBuilder()
+        for (word in words) {
+            val candidate = if (current.isEmpty()) word else "${current} $word"
+            if (paint.measureText(candidate) <= maxWidth) {
+                current = StringBuilder(candidate)
+            } else {
+                if (current.isNotEmpty()) lines.add(current.toString())
+                current = StringBuilder(word)
+            }
+        }
+        if (current.isNotEmpty()) lines.add(current.toString())
+        return if (lines.isEmpty()) listOf(text) else lines
+    }
+
     fun sharePdf(file: File, invoiceNumber: String) {
         val uri = FileProvider.getUriForFile(
             context,
@@ -158,12 +243,13 @@ class InvoicePdfGenerator(private val context: Context) {
             type = "application/pdf"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, "Invoice $invoiceNumber")
+            clipData = ClipData.newRawUri("Invoice $invoiceNumber", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(intent, "Share Invoice $invoiceNumber").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(chooser)
+        runCatching { context.startActivity(chooser) }
     }
 
     fun viewPdf(file: File) {
@@ -176,6 +262,6 @@ class InvoicePdfGenerator(private val context: Context) {
             setDataAndType(uri, "application/pdf")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }
     }
 }

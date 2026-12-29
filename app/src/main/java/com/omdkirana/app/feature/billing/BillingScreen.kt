@@ -26,8 +26,10 @@ import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Discount
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -92,12 +94,18 @@ fun BillingScreen(
     var showCustomerDialog by remember { mutableStateOf(false) }
     var showQuickAddCustomer by remember { mutableStateOf(false) }
     var showClearCartConfirm by remember { mutableStateOf(false) }
+    var showHeldBillsDialog by remember { mutableStateOf(false) }
     var linkBarcodeTargetCode by remember { mutableStateOf<String?>(null) }
     var isVoiceListening by remember { mutableStateOf(false) }
     var voicePartialText by remember { mutableStateOf<String?>(null) }
     var voiceErrorText by remember { mutableStateOf<String?>(null) }
+    var speechLangTag by remember { mutableStateOf("hi-IN") }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
+    val heldBills by remember(shopId) {
+        container.salesRepository.observeHeldBills(shopId)
+    }.collectAsState(initial = emptyList())
 
     val speechHelper = remember(shopId) {
         AndroidSpeechHelper(
@@ -125,7 +133,7 @@ fun BillingScreen(
     ) { granted ->
         if (granted) {
             voiceErrorText = null
-            speechHelper.startListening()
+            speechHelper.startListening(speechLangTag)
         } else {
             voiceErrorText = "Microphone permission denied. Use search or barcode scanning."
         }
@@ -149,7 +157,25 @@ fun BillingScreen(
                         text = stringResource(R.string.nav_new_bill),
                         style = MaterialTheme.typography.titleLarge
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (state.canUndo) {
+                            IconButton(onClick = viewModel::undoLastAction) {
+                                Icon(Icons.Default.Undo, contentDescription = "Undo")
+                            }
+                        }
+                        if (state.cartItems.isNotEmpty() || heldBills.isNotEmpty()) {
+                            TextButton(onClick = {
+                                if (state.cartItems.isNotEmpty() && heldBills.isEmpty()) {
+                                    viewModel.holdCurrentBill(shopId)
+                                } else {
+                                    showHeldBillsDialog = true
+                                }
+                            }) {
+                                Icon(Icons.Default.PauseCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (heldBills.isNotEmpty()) "Held (${heldBills.size})" else "Hold")
+                            }
+                        }
                         if (state.cartItems.isNotEmpty()) {
                             IconButton(onClick = { showClearCartConfirm = true }) {
                                 Icon(
@@ -197,7 +223,7 @@ fun BillingScreen(
                                     ) == PackageManager.PERMISSION_GRANTED
                                     if (hasPerm) {
                                         voiceErrorText = null
-                                        speechHelper.startListening()
+                                        speechHelper.startListening(speechLangTag)
                                     } else {
                                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
@@ -266,7 +292,7 @@ fun BillingScreen(
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { viewModel.resolveVoiceDisambiguation(candidate) }
+                                    .clickable { viewModel.resolveVoiceDisambiguation(shopId, candidate) }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(12.dp),
@@ -291,6 +317,83 @@ fun BillingScreen(
                 confirmButton = {},
                 dismissButton = {
                     TextButton(onClick = viewModel::dismissVoicePrompts) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            )
+        }
+
+        // Ambiguous spoken price dialog (per-unit vs total)
+        state.voicePendingAmbiguousPrice?.let { priceReq ->
+            val rupeeStr = MoneyUtils.formatPaise(priceReq.spokenAmountPaise)
+            val qtyStr = QuantityUtils.formatQuantity(priceReq.quantityMillis, priceReq.product.unit)
+            AlertDialog(
+                onDismissRequest = viewModel::dismissVoicePrompts,
+                title = { Text("Clarify Price") },
+                text = {
+                    Text(
+                        "You said $rupeeStr for $qtyStr ${priceReq.product.name}. Did you mean $rupeeStr per ${priceReq.product.unit} or $rupeeStr total?",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.resolveAmbiguousPrice(isPerUnit = true) }) {
+                        Text("$rupeeStr / ${priceReq.product.unit}")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.resolveAmbiguousPrice(isPerUnit = false) }) {
+                        Text("$rupeeStr Total")
+                    }
+                }
+            )
+        }
+
+        // Held bills dialog (Hold current / Resume saved)
+        if (showHeldBillsDialog) {
+            AlertDialog(
+                onDismissRequest = { showHeldBillsDialog = false },
+                title = { Text("Held Bills (${heldBills.size})") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (state.cartItems.isNotEmpty()) {
+                            TextButton(onClick = {
+                                viewModel.holdCurrentBill(shopId)
+                                showHeldBillsDialog = false
+                            }) {
+                                Text("+ Hold Current Cart")
+                            }
+                        }
+                        if (heldBills.isEmpty()) {
+                            Text("No held bills.", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            heldBills.forEach { hb ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            viewModel.resumeHeldBill(hb)
+                                            showHeldBillsDialog = false
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(hb.label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                        Text("Resume", color = PrimaryGreen, style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showHeldBillsDialog = false }) {
                         Text(stringResource(R.string.cancel))
                     }
                 }

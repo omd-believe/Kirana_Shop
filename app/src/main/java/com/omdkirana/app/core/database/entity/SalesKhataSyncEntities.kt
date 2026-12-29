@@ -204,3 +204,22 @@ data class AuditLogEntity(
     val details: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "held_bills",
+    indices = [
+        Index(value = ["shopId"]),
+        Index(value = ["updatedAt"])
+    ]
+)
+data class HeldBillEntity(
+    @PrimaryKey val id: String,
+    val shopId: String,
+    val label: String,
+    val customerId: String? = null,
+    val customerName: String = "",
+    val discountPaise: Long = 0L,
+    val itemsJson: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
