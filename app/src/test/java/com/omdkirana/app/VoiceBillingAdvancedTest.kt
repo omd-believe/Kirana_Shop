@@ -1,5 +1,7 @@
 package com.omdkirana.app
 
+import com.omdkirana.app.core.catalog.ProductMatchResult
+import com.omdkirana.app.core.catalog.ProductMatcher
 import com.omdkirana.app.core.catalog.ProductTextNormalizer
 import com.omdkirana.app.core.common.MoneyUtils
 import com.omdkirana.app.core.common.ProductUnits
@@ -144,5 +146,104 @@ class VoiceBillingAdvancedTest {
         )
         assertEquals(3, cart.size)
         assertEquals(4900L, cart.sumOf { it.lineTotalPaise })
+    }
+
+    @Test
+    fun fuzzyTypoMatchingHandlesMessySttTranscripts() {
+        val sakhar = ProductEntity(
+            id = "p-sakhar",
+            shopId = "shop-1",
+            name = "Sugar Sakhar",
+            unit = ProductUnits.KG,
+            sellingPricePaise = 4500L,
+            stockMillis = 10000L
+        )
+        val dudh = ProductEntity(
+            id = "p-dudh",
+            shopId = "shop-1",
+            name = "Amul Dudh",
+            unit = ProductUnits.LTR,
+            sellingPricePaise = 6400L,
+            stockMillis = 10000L
+        )
+        val tea = ProductEntity(
+            id = "p-tea",
+            shopId = "shop-1",
+            name = "Society Chaha Patti",
+            unit = ProductUnits.PKT,
+            sellingPricePaise = 12000L,
+            stockMillis = 10000L
+        )
+        val noisyCatalog = listOf(sakhar, dudh, tea, parle10)
+
+        val m1 = ProductMatcher.match("sakkar", noisyCatalog)
+        assertTrue(m1 is ProductMatchResult.ExactSingle)
+        assertEquals(sakhar.id, (m1 as ProductMatchResult.ExactSingle).product.id)
+
+        val m2 = ProductMatcher.match("dudh", noisyCatalog)
+        assertTrue(m2 is ProductMatchResult.ExactSingle)
+        assertEquals(dudh.id, (m2 as ProductMatchResult.ExactSingle).product.id)
+
+        val m3 = ProductMatcher.match("chaha patti", noisyCatalog)
+        assertTrue(m3 is ProductMatchResult.ExactSingle)
+        assertEquals(tea.id, (m3 as ProductMatchResult.ExactSingle).product.id)
+
+        val m4 = ProductMatcher.match("parli ji 10", listOf(parle5, parle10))
+        assertTrue(m4 is ProductMatchResult.ExactSingle)
+        assertEquals(parle10.id, (m4 as ProductMatchResult.ExactSingle).product.id)
+    }
+
+    @Test
+    fun marathiHindiFractionalIdiomsAndMixedCatalogBilling() {
+        val sakhar = ProductEntity(
+            id = "p-sakhar",
+            shopId = "shop-1",
+            name = "Sakhar",
+            unit = ProductUnits.KG,
+            sellingPricePaise = 4400L,
+            stockMillis = 20000L
+        )
+        val dudh = ProductEntity(
+            id = "p-dudh",
+            shopId = "shop-1",
+            name = "Dudh",
+            unit = ProductUnits.LTR,
+            sellingPricePaise = 6000L,
+            stockMillis = 20000L
+        )
+        val localCat = listOf(sakhar, dudh, parle5, parle10)
+
+        val r1 = VoiceBillingProcessor.processTranscript("ardha kilo sakhar", localCat, emptyList())
+        assertTrue(r1[0] is VoiceResolution.AddToCart)
+        assertEquals(500L, (r1[0] as VoiceResolution.AddToCart).quantityMillis)
+
+        val r2 = VoiceBillingProcessor.processTranscript("pav kilo sakhar", localCat, emptyList())
+        assertTrue(r2[0] is VoiceResolution.AddToCart)
+        assertEquals(250L, (r2[0] as VoiceResolution.AddToCart).quantityMillis)
+
+        val r3 = VoiceBillingProcessor.processTranscript("dedh litre dudh", localCat, emptyList())
+        assertTrue(r3[0] is VoiceResolution.AddToCart)
+        assertEquals(1500L, (r3[0] as VoiceResolution.AddToCart).quantityMillis)
+
+        val r4 = VoiceBillingProcessor.processTranscript("don kilo sakhar ani ek parle g 10", localCat, emptyList())
+        assertEquals(2, r4.size)
+        assertTrue(r4[0] is VoiceResolution.AddToCart)
+        assertEquals(2000L, (r4[0] as VoiceResolution.AddToCart).quantityMillis)
+        assertTrue(r4[1] is VoiceResolution.AddToCart)
+        assertEquals(parle10.id, (r4[1] as VoiceResolution.AddToCart).product.id)
+    }
+
+    @Test
+    fun walkInSpokenRateItemAndUnknownWithoutPrice() {
+        val walkIn = VoiceBillingProcessor.processTranscript("ek dhaniya 20 rupaye", catalog, emptyList())
+        assertEquals(1, walkIn.size)
+        assertTrue(walkIn[0] is VoiceResolution.WalkInCustomItem)
+        val custom = walkIn[0] as VoiceResolution.WalkInCustomItem
+        assertEquals(2000L, custom.unitPricePaise)
+        assertEquals(1000L, custom.quantityMillis)
+
+        val noPrice = VoiceBillingProcessor.processTranscript("ek dhaniya", catalog, emptyList())
+        assertEquals(1, noPrice.size)
+        assertTrue(noPrice[0] is VoiceResolution.UnknownProduct)
     }
 }

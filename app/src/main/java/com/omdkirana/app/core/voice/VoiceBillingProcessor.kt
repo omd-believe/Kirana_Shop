@@ -2,7 +2,7 @@ package com.omdkirana.app.core.voice
 
 import com.omdkirana.app.core.catalog.ProductMatchResult
 import com.omdkirana.app.core.catalog.ProductMatcher
-import com.omdkirana.app.core.catalog.ProductTextNormalizer
+import com.omdkirana.app.core.common.ProductUnits
 import com.omdkirana.app.core.common.QuantityUtils
 import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
@@ -56,6 +56,14 @@ sealed class VoiceResolution {
         val query: String,
         val quantityMillis: Long,
         val requestedUnit: String?
+    ) : VoiceResolution()
+
+    data class WalkInCustomItem(
+        val name: String,
+        val quantityMillis: Long,
+        val unit: String,
+        val unitPricePaise: Long,
+        val displayMessage: String
     ) : VoiceResolution()
 
     data class UnitMismatch(
@@ -151,15 +159,7 @@ object VoiceBillingProcessor {
         aliases: List<ProductAliasEntity>,
         voiceCorrections: List<VoiceCorrectionEntity>
     ): ProductMatchResult {
-        val norm = ProductTextNormalizer.normalize(query)
-        val correction = voiceCorrections.firstOrNull { it.normalizedPhrase == norm }
-        if (correction != null) {
-            val chosen = products.firstOrNull { it.isActive && it.id == correction.chosenProductId }
-            if (chosen != null) {
-                return ProductMatchResult.ExactSingle(chosen, 1.0, "confirmed_correction")
-            }
-        }
-        return ProductMatcher.match(query, products, aliases)
+        return ProductMatcher.match(query, products, aliases, voiceCorrections)
     }
 
     private fun resolvePriceUpdate(
@@ -255,11 +255,28 @@ object VoiceBillingProcessor {
                 )
             }
             is ProductMatchResult.NotFound -> {
-                VoiceResolution.UnknownProduct(
-                    query = query,
-                    quantityMillis = quantityMillis,
-                    requestedUnit = requestedUnit
-                )
+                if (spokenPricePaise != null && spokenPricePaise > 0L && intentType == VoiceResolutionIntentType.ADD) {
+                    val unit = requestedUnit?.takeIf { it.isNotBlank() } ?: ProductUnits.PCS
+                    val unitPrice = when {
+                        spokenPriceMode == SpokenPriceMode.PER_UNIT || quantityMillis == QuantityUtils.ONE_UNIT_MILLIS -> spokenPricePaise
+                        else -> (spokenPricePaise * 1000L) / quantityMillis.coerceAtLeast(1L)
+                    }
+                    val displayName = query.trim().replaceFirstChar { it.uppercase() }
+                    val qtyLabel = QuantityUtils.formatQuantity(quantityMillis, unit)
+                    VoiceResolution.WalkInCustomItem(
+                        name = displayName,
+                        quantityMillis = quantityMillis,
+                        unit = unit,
+                        unitPricePaise = unitPrice,
+                        displayMessage = "Added walk-in $qtyLabel $displayName"
+                    )
+                } else {
+                    VoiceResolution.UnknownProduct(
+                        query = query,
+                        quantityMillis = quantityMillis,
+                        requestedUnit = requestedUnit
+                    )
+                }
             }
         }
     }

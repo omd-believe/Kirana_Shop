@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.AddShoppingCart
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Receipt
@@ -46,6 +47,7 @@ import com.omdkirana.app.core.domain.SyncBannerState
 import com.omdkirana.app.core.domain.TodayDashboardStats
 import com.omdkirana.app.core.ui.components.EmptyState
 import com.omdkirana.app.core.ui.components.MoneyText
+import com.omdkirana.app.core.ui.components.PrimaryButton
 import com.omdkirana.app.core.ui.components.SectionHeader
 import com.omdkirana.app.core.ui.components.SyncStatusIndicator
 import com.omdkirana.app.core.ui.theme.DeepGreen
@@ -160,6 +162,15 @@ fun HomeScreen(
                     }
                 }
             }
+        }
+
+        // Hero Voice-First CTA ("No-Barcode" Kirana workflow)
+        item {
+            PrimaryButton(
+                text = "Speak to Bill (Hindi / Marathi / English)",
+                onClick = onNewBill,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         // Cash / UPI / Credit / Khata row

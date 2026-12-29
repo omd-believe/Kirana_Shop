@@ -225,11 +225,13 @@ object VoiceIntentParser {
             }
 
             val unit = QuantityUtils.normalizeUnit(tok)
-            if (unit.isNotEmpty() && tok != "a" && isKnownUnitToken(tok)) {
+            val prevTok = tokens.getOrNull(i - 1)
+            val prevWasNumber = prevTok != null && (parseNumericTokenMillis(prevTok) != null || numberWordsMillis.containsKey(prevTok))
+            val isSingleLetterUnit = tok.length == 1
+            if (unit.isNotEmpty() && tok != "a" && isKnownUnitToken(tok) && (!isSingleLetterUnit || prevWasNumber || productTokens.isEmpty())) {
                 if (extractedUnit == null) {
                     extractedUnit = unit
                 }
-                // If a unit follows a price (e.g. "50 rupaye kilo"), skip adding it to productTokens
                 i++
                 continue
             }

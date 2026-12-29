@@ -53,7 +53,8 @@ class BillingViewModel(
     appContext: Context? = null
 ) : ViewModel() {
 
-    private val prefs = appContext?.getSharedPreferences("omd_kirana_draft_cart", Context.MODE_PRIVATE)
+    private val appCtx = appContext?.applicationContext
+    private val prefs = appCtx?.getSharedPreferences("omd_kirana_draft_cart", Context.MODE_PRIVATE)
     private val voiceGate = VoiceTranscriptGate()
     private val _uiState = MutableStateFlow(loadDraftCart())
     val uiState: StateFlow<BillingUiState> = _uiState.asStateFlow()
@@ -175,7 +176,8 @@ class BillingViewModel(
                             unitPricePaise = obj.getLong("unitPricePaise"),
                             purchasePricePaise = obj.optLong("purchasePricePaise", 0L),
                             quantityMillis = obj.getLong("quantityMillis"),
-                            discountPaise = obj.optLong("discountPaise", 0L)
+                            discountPaise = obj.optLong("discountPaise", 0L),
+                            isCustomWalkIn = obj.optBoolean("isCustomWalkIn", false)
                         )
                     )
                 }
@@ -351,7 +353,66 @@ class BillingViewModel(
         _uiState.update { it.copy(unknownScannedBarcode = null) }
     }
 
+    fun addWalkInCustomItem(
+        name: String,
+        unit: String,
+        unitPricePaise: Long,
+        quantityMillis: Long = QuantityUtils.ONE_UNIT_MILLIS
+    ) {
+        val cleanName = name.trim().ifBlank { "Walk-in Item" }
+        undoSnapshot = _uiState.value
+        updateAndPersist { state ->
+            val updated = state.cartItems + CartItem(
+                productId = "custom_${IdGenerator.newUuid()}",
+                name = cleanName,
+                unit = unit,
+                unitPricePaise = unitPricePaise.coerceAtLeast(0L),
+                purchasePricePaise = 0L,
+                quantityMillis = quantityMillis.coerceAtLeast(1L),
+                isCustomWalkIn = true
+            )
+            state.copy(cartItems = updated, searchQuery = "", canUndo = true)
+        }
+    }
+
+    fun saveWalkInItemToCatalog(shopId: String, cartItem: CartItem) {
+        if (!cartItem.isCustomWalkIn) return
+        viewModelScope.launch {
+            runCatching {
+                container.inventoryRepository.saveProduct(
+                    shopId = shopId,
+                    name = cartItem.name,
+                    barcode = "",
+                    categoryName = "General",
+                    unit = cartItem.unit,
+                    purchasePricePaise = 0L,
+                    sellingPricePaise = cartItem.unitPricePaise,
+                    initialStockMillis = 0L,
+                    minStockMillis = 0L
+                )
+            }.onSuccess { savedProduct ->
+                updateAndPersist { state ->
+                    val updated = state.cartItems.map {
+                        if (it.productId == cartItem.productId) {
+                            it.copy(productId = savedProduct.id, isCustomWalkIn = false)
+                        } else it
+                    }
+                    state.copy(
+                        cartItems = updated,
+                        voiceStatusMessage = "Saved \"${savedProduct.name}\" to catalog"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(voiceStatusMessage = "Could not save to catalog: ${err.localizedMessage}")
+                }
+            }
+        }
+    }
+
     fun clearCart() {
+        appCtx?.let { GeminiSpeechEngine.clearAudioCache(it) }
+        undoSnapshot = null
         _uiState.value = BillingUiState()
         prefs?.edit()?.remove("draft")?.apply()
     }
@@ -397,6 +458,15 @@ class BillingViewModel(
                     }
                     is VoiceResolution.AmbiguousPrice -> {
                         if (pendingPrice == null) pendingPrice = res
+                    }
+                    is VoiceResolution.WalkInCustomItem -> {
+                        addWalkInCustomItem(
+                            name = res.name,
+                            unit = res.unit,
+                            unitPricePaise = res.unitPricePaise,
+                            quantityMillis = res.quantityMillis
+                        )
+                        messages.add(res.displayMessage)
                     }
                     is VoiceResolution.UnknownProduct -> {
                         if (unknownQuery == null) unknownQuery = res.query
@@ -584,6 +654,7 @@ class BillingViewModel(
                         put("purchasePricePaise", item.purchasePricePaise)
                         put("quantityMillis", item.quantityMillis)
                         put("discountPaise", item.discountPaise)
+                        put("isCustomWalkIn", item.isCustomWalkIn)
                     })
                 }
             })
@@ -608,7 +679,8 @@ class BillingViewModel(
                             unitPricePaise = obj.getLong("unitPricePaise"),
                             purchasePricePaise = obj.optLong("purchasePricePaise", 0L),
                             quantityMillis = obj.getLong("quantityMillis"),
-                            discountPaise = obj.optLong("discountPaise", 0L)
+                            discountPaise = obj.optLong("discountPaise", 0L),
+                            isCustomWalkIn = obj.optBoolean("isCustomWalkIn", false)
                         )
                     )
                 }

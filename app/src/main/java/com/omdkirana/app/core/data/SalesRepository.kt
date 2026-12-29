@@ -195,23 +195,25 @@ class SalesRepository(
                 )
             }
 
-        val stockMovements = request.items.map { cartItem ->
-            val currentStock = saleDao.getProductStockMillis(cartItem.productId) ?: 0L
-            StockMovementEntity(
-                id = IdGenerator.newUuid(),
-                shopId = request.shopId,
-                productId = cartItem.productId,
-                productNameSnapshot = cartItem.name,
-                movementType = StockMovementType.SALE.key,
-                quantityDeltaMillis = -cartItem.quantityMillis,
-                balanceAfterMillis = currentStock - cartItem.quantityMillis,
-                referenceId = saleId,
-                note = "Bill $invoiceNumber",
-                deviceId = request.deviceId,
-                userId = request.userId,
-                createdAt = now
-            )
-        }
+        val stockMovements = request.items
+            .filterNot { it.isCustomWalkIn }
+            .map { cartItem ->
+                val currentStock = saleDao.getProductStockMillis(cartItem.productId) ?: 0L
+                StockMovementEntity(
+                    id = IdGenerator.newUuid(),
+                    shopId = request.shopId,
+                    productId = cartItem.productId,
+                    productNameSnapshot = cartItem.name,
+                    movementType = StockMovementType.SALE.key,
+                    quantityDeltaMillis = -cartItem.quantityMillis,
+                    balanceAfterMillis = currentStock - cartItem.quantityMillis,
+                    referenceId = saleId,
+                    note = "Bill $invoiceNumber",
+                    deviceId = request.deviceId,
+                    userId = request.userId,
+                    createdAt = now
+                )
+            }
 
         val paymentSummary = when {
             creditAmount > 0L && paidAmount == 0L -> "CREDIT"

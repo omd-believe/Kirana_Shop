@@ -27,11 +27,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Discount
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,7 +67,10 @@ import com.omdkirana.app.core.common.ProductUnits
 import com.omdkirana.app.core.common.QuantityUtils
 import com.omdkirana.app.core.data.AppContainer
 import com.omdkirana.app.core.domain.CartItem
+import com.omdkirana.app.core.voice.SpeechEngineResult
+import com.omdkirana.app.core.voice.SpeechEngineState
 import com.omdkirana.app.core.ui.components.BarcodeScanButton
+import java.io.File
 import com.omdkirana.app.core.ui.components.EmptyState
 import com.omdkirana.app.core.ui.components.MoneyText
 import com.omdkirana.app.core.ui.components.PrimaryButton
@@ -102,8 +107,15 @@ fun BillingScreen(
     var voicePartialText by remember { mutableStateOf<String?>(null) }
     var voiceErrorText by remember { mutableStateOf<String?>(null) }
     var speechLangTag by remember { mutableStateOf("hi-IN") }
+    var speechEngineState by remember { mutableStateOf(SpeechEngineState.READY) }
+    var lastAudioClipFile by remember { mutableStateOf<File?>(null) }
+    var showEditTranscriptDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
+    val allCatalogHints by remember(shopId) {
+        container.inventoryRepository.observeAllProducts(shopId)
+    }.collectAsState(initial = emptyList())
 
     val heldBills by remember(shopId) {
         container.salesRepository.observeHeldBills(shopId)
@@ -113,6 +125,7 @@ fun BillingScreen(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         isVoiceListening = false
+        speechEngineState = SpeechEngineState.READY
         if (result.resultCode == Activity.RESULT_OK) {
             val spoken = result.data
                 ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
@@ -126,31 +139,80 @@ fun BillingScreen(
         }
     }
 
-    val speechHelper = remember(shopId) {
-        AndroidSpeechHelper(
-            context = context,
-            onListeningChanged = { isVoiceListening = it },
-            onPartialResult = { voicePartialText = it },
-            onFinalResult = { finalText ->
-                voicePartialText = null
-                voiceErrorText = null
-                viewModel.processVoiceTranscript(shopId, finalText)
-            },
-            onError = { err ->
-                voicePartialText = null
-                voiceErrorText = err
-            },
-            onLaunchSystemSpeechIntent = { intent ->
-                runCatching { systemSpeechLauncher.launch(intent) }
-                    .onFailure {
-                        voiceErrorText = "Speech recognition unavailable on this device. Use search or barcode."
+    val androidFallbackEngine = remember(shopId) {
+        object : com.omdkirana.app.core.voice.SpeechEngine {
+            override val engineId = "android_speech_fallback"
+            override val isOfflineCapable = false
+            private var helper: AndroidSpeechHelper? = null
+            override fun isAvailable() = android.speech.SpeechRecognizer.isRecognitionAvailable(context)
+            override fun startListening(
+                languageTag: String,
+                onState: (SpeechEngineState) -> Unit,
+                onResult: (SpeechEngineResult) -> Unit
+            ) {
+                helper?.stopListening()
+                helper = AndroidSpeechHelper(
+                    context = context,
+                    onListeningChanged = { onState(if (it) SpeechEngineState.LISTENING else SpeechEngineState.READY) },
+                    onPartialResult = { onResult(SpeechEngineResult.Partial(it)) },
+                    onFinalResult = {
+                        onState(SpeechEngineState.READY)
+                        onResult(SpeechEngineResult.Final(it, 0.80f, engineId))
+                    },
+                    onError = {
+                        onState(SpeechEngineState.ERROR)
+                        onResult(SpeechEngineResult.Error(it))
+                    },
+                    onLaunchSystemSpeechIntent = { intent ->
+                        runCatching { systemSpeechLauncher.launch(intent) }
+                            .onFailure {
+                                onState(SpeechEngineState.ERROR)
+                                onResult(SpeechEngineResult.Error("Speech recognition unavailable on this device. Use search or barcode."))
+                            }
                     }
+                ).also { it.startListening(languageTag, preferOffline = true) }
             }
+            override fun stopListening() { helper?.stopListening() }
+            override fun release() { helper?.stopListening() }
+        }
+    }
+
+    val speechEngine = remember(shopId) {
+        GeminiSpeechEngine(
+            context = context,
+            scope = scope,
+            fallbackEngine = androidFallbackEngine,
+            catalogHintsProvider = { allCatalogHints.map { it.name } },
+            onAudioClipSaved = { lastAudioClipFile = it }
         )
     }
 
-    DisposableEffect(speechHelper) {
-        onDispose { speechHelper.stopListening() }
+    DisposableEffect(speechEngine) {
+        onDispose { speechEngine.release() }
+    }
+
+    val startVoiceCapture: () -> Unit = {
+        speechEngine.startListening(
+            languageTag = speechLangTag,
+            onState = { st ->
+                speechEngineState = st
+                isVoiceListening = st == SpeechEngineState.LISTENING
+            },
+            onResult = { res ->
+                when (res) {
+                    is SpeechEngineResult.Partial -> voicePartialText = res.transcript
+                    is SpeechEngineResult.Final -> {
+                        voicePartialText = null
+                        voiceErrorText = null
+                        viewModel.processVoiceTranscript(shopId, res.transcript)
+                    }
+                    is SpeechEngineResult.Error -> {
+                        voicePartialText = null
+                        voiceErrorText = res.message
+                    }
+                }
+            }
+        )
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -158,7 +220,7 @@ fun BillingScreen(
     ) { granted ->
         if (granted) {
             voiceErrorText = null
-            speechHelper.startListening(speechLangTag)
+            startVoiceCapture()
         } else {
             voiceErrorText = "Microphone permission denied. Use search or barcode scanning."
         }
@@ -185,7 +247,7 @@ fun BillingScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (state.canUndo) {
                             IconButton(onClick = viewModel::undoLastAction) {
-                                Icon(Icons.Default.Undo, contentDescription = "Undo")
+                                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
                             }
                         }
                         if (state.cartItems.isNotEmpty() || heldBills.isNotEmpty()) {
@@ -222,6 +284,74 @@ fun BillingScreen(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                // Voice-first Hero Speak to Bill bar + Language toggle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = when {
+                            isVoiceListening -> MaterialTheme.colorScheme.errorContainer
+                            speechEngineState == SpeechEngineState.PROCESSING -> AmberAccent.copy(alpha = 0.25f)
+                            else -> DeepGreen
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                if (isVoiceListening) {
+                                    speechEngine.stopListening()
+                                } else {
+                                    val hasPerm = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (hasPerm) {
+                                        voiceErrorText = null
+                                        startVoiceCapture()
+                                    } else {
+                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                }
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isVoiceListening) Icons.Default.Stop else Icons.Default.Mic,
+                                contentDescription = if (isVoiceListening) "Stop listening" else "Speak to Bill",
+                                tint = if (isVoiceListening) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.White
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = when {
+                                    isVoiceListening -> "Tap to Finish Speaking"
+                                    speechEngineState == SpeechEngineState.PROCESSING -> "Processing Voice…"
+                                    else -> "Speak to Bill"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (isVoiceListening) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.White
+                            )
+                        }
+                    }
+                    TextButton(onClick = {
+                        speechLangTag = when (speechLangTag) {
+                            "hi-IN" -> "mr-IN"
+                            "mr-IN" -> "en-IN"
+                            else -> "hi-IN"
+                        }
+                    }) {
+                        Text(
+                            text = speechLangTag.substringBefore("-").uppercase(),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -233,75 +363,97 @@ fun BillingScreen(
                         placeholder = stringResource(R.string.search_products_hint),
                         modifier = Modifier.weight(1f)
                     )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isVoiceListening) MaterialTheme.colorScheme.errorContainer else SoftGreen
-                    ) {
-                        IconButton(
-                            onClick = {
-                                if (isVoiceListening) {
-                                    speechHelper.stopListening()
-                                } else {
-                                    val hasPerm = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.RECORD_AUDIO
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (hasPerm) {
-                                        voiceErrorText = null
-                                        speechHelper.startListening(speechLangTag)
-                                    } else {
-                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
-                                }
-                            },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isVoiceListening) Icons.Default.Stop else Icons.Default.Mic,
-                                contentDescription = if (isVoiceListening) "Stop listening" else "Voice billing",
-                                tint = if (isVoiceListening) MaterialTheme.colorScheme.error else DeepGreen
-                            )
-                        }
-                    }
                     BarcodeScanButton(onClick = onOpenScanner)
                 }
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-        // Voice listening / draft / fallback banner
-        if (isVoiceListening || voicePartialText != null || voiceErrorText != null || state.voiceStatusMessage != null) {
+        // Voice listening / draft / replay / fallback banner
+        if (isVoiceListening || speechEngineState == SpeechEngineState.PROCESSING || voicePartialText != null || voiceErrorText != null || state.voiceStatusMessage != null || state.lastTranscript != null) {
             Surface(
                 color = if (voiceErrorText != null) MaterialTheme.colorScheme.errorContainer else SoftGreen,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val bannerText = when {
-                        isVoiceListening -> "Listening… ${voicePartialText.orEmpty()}"
-                        voiceErrorText != null -> voiceErrorText!!
-                        else -> state.voiceStatusMessage.orEmpty()
-                    }
-                    Text(
-                        text = bannerText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (voiceErrorText != null) MaterialTheme.colorScheme.onErrorContainer else DeepGreen,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (!isVoiceListening) {
-                        TextButton(onClick = {
-                            voiceErrorText = null
-                            state.voiceUnknownQuery?.let { q -> viewModel.updateSearchQuery(q) }
-                            viewModel.dismissVoicePrompts()
-                        }) {
-                            Text(if (state.voiceUnknownQuery != null) "Search" else stringResource(R.string.ok))
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val bannerText = when {
+                            isVoiceListening -> "Listening (${speechLangTag.substringBefore("-").uppercase()})… ${voicePartialText.orEmpty()}"
+                            speechEngineState == SpeechEngineState.PROCESSING -> "Processing voice…"
+                            voiceErrorText != null -> voiceErrorText!!
+                            !state.lastTranscript.isNullOrBlank() && !state.voiceStatusMessage.isNullOrBlank() ->
+                                "\"${state.lastTranscript}\" → ${state.voiceStatusMessage}"
+                            else -> state.voiceStatusMessage.orEmpty()
+                        }
+                        Text(
+                            text = bannerText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (voiceErrorText != null) MaterialTheme.colorScheme.onErrorContainer else DeepGreen,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!isVoiceListening && speechEngineState != SpeechEngineState.PROCESSING) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                lastAudioClipFile?.takeIf { it.exists() }?.let { clip ->
+                                    IconButton(
+                                        onClick = { GeminiSpeechEngine.replayAudioFile(clip) { voiceErrorText = it } },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = "Replay last audio", tint = DeepGreen)
+                                    }
+                                }
+                                if (!state.lastTranscript.isNullOrBlank()) {
+                                    IconButton(
+                                        onClick = { showEditTranscriptDialog = true },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = "Edit transcript", tint = DeepGreen)
+                                    }
+                                }
+                                TextButton(onClick = {
+                                    voiceErrorText = null
+                                    state.voiceUnknownQuery?.let { q -> viewModel.updateSearchQuery(q) }
+                                    viewModel.dismissVoicePrompts()
+                                }) {
+                                    Text(if (state.voiceUnknownQuery != null) "Search" else stringResource(R.string.ok))
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+
+        if (showEditTranscriptDialog) {
+            var editedTranscript by remember(state.lastTranscript) { mutableStateOf(state.lastTranscript.orEmpty()) }
+            AlertDialog(
+                onDismissRequest = { showEditTranscriptDialog = false },
+                title = { Text("Edit Voice Transcript") },
+                text = {
+                    OutlinedTextField(
+                        value = editedTranscript,
+                        onValueChange = { editedTranscript = it },
+                        label = { Text("Transcript") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showEditTranscriptDialog = false
+                        if (editedTranscript.isNotBlank()) {
+                            viewModel.processVoiceTranscript(shopId, editedTranscript)
+                        }
+                    }) { Text("Apply") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showEditTranscriptDialog = false }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            )
         }
 
         state.voicePendingDisambiguation?.let { pending ->
@@ -534,7 +686,8 @@ fun BillingScreen(
                                 viewModel.updateItemQuantity(item.productId, item.quantityMillis + step)
                             },
                             onEditQuantity = { editingQtyItem = item },
-                            onRemove = { viewModel.removeItem(item.productId) }
+                            onRemove = { viewModel.removeItem(item.productId) },
+                            onSaveWalkInToCatalog = { viewModel.saveWalkInItemToCatalog(shopId, item) }
                         )
                     }
                     if (products.isNotEmpty()) {
@@ -922,7 +1075,8 @@ private fun CartItemRow(
     onDecrement: () -> Unit,
     onIncrement: () -> Unit,
     onEditQuantity: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    onSaveWalkInToCatalog: () -> Unit = {}
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -945,10 +1099,19 @@ private fun CartItemRow(
                     )
                     Text(
                         text = "${MoneyUtils.formatPaise(item.unitPricePaise)} / ${item.unit}" +
-                            if (item.effectiveDiscountPaise > 0L) " • -${MoneyUtils.formatPaise(item.effectiveDiscountPaise)}" else "",
+                            (if (item.effectiveDiscountPaise > 0L) " • -${MoneyUtils.formatPaise(item.effectiveDiscountPaise)}" else "") +
+                            (if (item.isCustomWalkIn) " • Walk-in" else ""),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (item.isCustomWalkIn) {
+                        TextButton(
+                            onClick = onSaveWalkInToCatalog,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                        ) {
+                            Text("Save to Catalog", style = MaterialTheme.typography.labelSmall, color = PrimaryGreen)
+                        }
+                    }
                 }
                 IconButton(onClick = onRemove, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", tint = MaterialTheme.colorScheme.error)

@@ -2,6 +2,9 @@ package com.omdkirana.app.core.catalog
 
 import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
+import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
+import kotlin.math.max
+import kotlin.math.min
 
 sealed class ProductMatchResult {
     data class ExactSingle(
@@ -21,6 +24,11 @@ sealed class ProductMatchResult {
 
 /**
  * Reusable offline product matcher shared by manual billing search and voice billing.
+ * Ranking order:
+ *   1. Confirmed VoiceCorrectionEntity learned phrase boost (shop-isolated)
+ *   2. Exact ProductAliasEntity match
+ *   3. Exact name / brand+family+name+variant match
+ *   4. Token overlap + pure-Kotlin Jaro-Winkler / Levenshtein fuzzy similarity
  * Never silently selects a different pack size or variant when multiple variants match.
  */
 object ProductMatcher {
@@ -28,7 +36,8 @@ object ProductMatcher {
     fun match(
         rawQuery: String,
         products: List<ProductEntity>,
-        aliases: List<ProductAliasEntity> = emptyList()
+        aliases: List<ProductAliasEntity> = emptyList(),
+        voiceCorrections: List<VoiceCorrectionEntity> = emptyList()
     ): ProductMatchResult {
         val cleanQuery = rawQuery.trim()
         val normalizedQuery = ProductTextNormalizer.normalize(cleanQuery)
@@ -39,14 +48,23 @@ object ProductMatcher {
 
         val productById = activeProducts.associateBy { it.id }
 
-        // 1. Exact alias match (normalized)
+        // 1. Confirmed VoiceCorrectionEntity learned phrase boost
+        val learnedMatch = voiceCorrections
+            .filter { it.normalizedPhrase == normalizedQuery }
+            .sortedByDescending { it.hitCount }
+            .firstNotNullOfOrNull { productById[it.chosenProductId] }
+        if (learnedMatch != null) {
+            return ProductMatchResult.ExactSingle(learnedMatch, 1.0, "learned_correction")
+        }
+
+        // 2. Exact alias match (normalized)
         val exactAliasMatches = aliases
             .filter { it.normalizedAlias == normalizedQuery || ProductTextNormalizer.normalize(it.aliasText) == normalizedQuery }
             .mapNotNull { productById[it.productId] }
             .distinctBy { it.id }
 
         if (exactAliasMatches.size == 1) {
-            return ProductMatchResult.ExactSingle(exactAliasMatches.first(), 1.0, "alias")
+            return ProductMatchResult.ExactSingle(exactAliasMatches.first(), 0.99, "alias")
         }
         if (exactAliasMatches.size > 1) {
             return ProductMatchResult.AmbiguousVariants(
@@ -56,7 +74,7 @@ object ProductMatcher {
             )
         }
 
-        // 2. Score each active product across name, brand, family, variantLabel, and aliases
+        // 3. Score each active product across name, brand, family, variantLabel, aliases & fuzzy similarity
         val aliasesByProduct = aliases.groupBy { it.productId }
         val queryTokens = normalizedQuery.split(' ').filter { it.isNotEmpty() }.toSet()
 
@@ -72,42 +90,59 @@ object ProductMatcher {
             val normFamily = ProductTextNormalizer.normalize(product.familyName)
             val productAliases = aliasesByProduct[product.id].orEmpty()
 
-            val exactNameOrFull = normName == normalizedQuery || normFull == normalizedQuery
-            if (exactNameOrFull) {
-                return@mapNotNull Scored(product, 0.98, "exact_name")
+            if (normName == normalizedQuery || normFull == normalizedQuery) {
+                return@mapNotNull Scored(product, 0.97, "exact_name")
             }
 
-            // Check if query matches family name (e.g. "Parle-G" when ₹5, ₹10, ₹20 exist)
             if (normFamily.isNotEmpty() && normFamily == normalizedQuery) {
-                return@mapNotNull Scored(product, 0.85, "family")
+                return@mapNotNull Scored(product, 0.88, "family")
             }
 
-            // Token overlap across full searchable text + aliases
             val candidateTokens = buildSet {
                 addAll(normFull.split(' ').filter { it.isNotEmpty() })
                 productAliases.forEach { a ->
                     addAll(a.normalizedAlias.split(' ').filter { it.isNotEmpty() })
                 }
             }
-            val matchedTokens = queryTokens.count { qt ->
-                candidateTokens.any { ct -> ct == qt || (qt.length >= 3 && ct.startsWith(qt)) }
-            }
-            if (matchedTokens == 0) return@mapNotNull null
 
-            val recall = matchedTokens.toDouble() / queryTokens.size.toDouble()
+            // Token overlap (with per-token fuzzy tolerance for typos like "parli"->"parle", "sakkar"->"sakhar")
+            var tokenScoreSum = 0.0
+            for (qt in queryTokens) {
+                var bestTok = 0.0
+                for (ct in candidateTokens) {
+                    val sim = when {
+                        ct == qt -> 1.0
+                        qt.length >= 3 && ct.startsWith(qt) -> 0.92
+                        else -> fuzzySimilarity(qt, ct)
+                    }
+                    if (sim > bestTok) bestTok = sim
+                }
+                if (bestTok >= 0.78) {
+                    tokenScoreSum += bestTok
+                }
+            }
+            val tokenOverlapScore = (tokenScoreSum / queryTokens.size.toDouble()) * 0.84
+
+            // Whole-phrase fuzzy similarity against name, full string, and aliases
+            val bestPhraseFuzzy = maxOf(
+                fuzzySimilarity(normalizedQuery, normName),
+                fuzzySimilarity(normalizedQuery, normFull),
+                productAliases.maxOfOrNull { fuzzySimilarity(normalizedQuery, it.normalizedAlias) } ?: 0.0
+            ) * 0.86
+
             val containsBoost = if (normFull.contains(normalizedQuery) ||
                 productAliases.any { it.normalizedAlias.contains(normalizedQuery) }
-            ) 0.15 else 0.0
+            ) 0.10 else 0.0
 
-            val score = (recall * 0.78 + containsBoost).coerceAtMost(0.95)
-            if (score >= 0.55) Scored(product, score, "tokens") else null
+            val finalScore = (max(tokenOverlapScore, bestPhraseFuzzy) + containsBoost).coerceAtMost(0.95)
+            val matchedBy = if (tokenOverlapScore >= bestPhraseFuzzy) "tokens" else "fuzzy"
+            if (finalScore >= 0.66) Scored(product, finalScore, matchedBy) else null
         }.sortedByDescending { it.score }
 
         if (scored.isEmpty()) return ProductMatchResult.NotFound(cleanQuery)
 
         val top = scored.first()
-        // If multiple variants/products share a close top score or share the same family, require disambiguation
-        val closeMatches = scored.filter { top.score - it.score <= 0.12 }
+        val closeMatches = scored.filter { top.score - it.score <= 0.10 }
         if (closeMatches.size > 1) {
             return ProductMatchResult.AmbiguousVariants(
                 query = cleanQuery,
@@ -116,7 +151,6 @@ object ProductMatcher {
             )
         }
 
-        // Even if one scored slightly higher, if user asked for a family with multiple variants and didn't include variant tokens
         if (top.matchedBy == "family") {
             val familySiblings = activeProducts.filter {
                 it.familyId.isNotBlank() && it.familyId == top.product.familyId
@@ -134,8 +168,70 @@ object ProductMatcher {
     }
 
     /**
-     * Ranks products for manual search UI using normalized text & aliases while preserving
-     * deterministic ordering.
+     * Combined Jaro-Winkler and normalized Levenshtein similarity in [0.0, 1.0].
+     */
+    fun fuzzySimilarity(a: String, b: String): Double {
+        if (a == b) return 1.0
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        val jw = jaroWinkler(a, b)
+        val lev = normalizedLevenshtein(a, b)
+        return (jw * 0.6 + lev * 0.4)
+    }
+
+    private fun normalizedLevenshtein(a: String, b: String): Double {
+        val maxLen = max(a.length, b.length)
+        if (maxLen == 0) return 1.0
+        var prev = IntArray(b.length + 1) { it }
+        var curr = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            curr[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                curr[j] = min(min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost)
+            }
+            val tmp = prev
+            prev = curr
+            curr = tmp
+        }
+        return 1.0 - (prev[b.length].toDouble() / maxLen.toDouble())
+    }
+
+    private fun jaroWinkler(s1: String, s2: String): Double {
+        val maxDist = max(0, max(s1.length, s2.length) / 2 - 1)
+        val s1Matches = BooleanArray(s1.length)
+        val s2Matches = BooleanArray(s2.length)
+        var matches = 0
+        for (i in s1.indices) {
+            val start = max(0, i - maxDist)
+            val end = min(i + maxDist + 1, s2.length)
+            for (j in start until end) {
+                if (s2Matches[j] || s1[i] != s2[j]) continue
+                s1Matches[i] = true
+                s2Matches[j] = true
+                matches++
+                break
+            }
+        }
+        if (matches == 0) return 0.0
+        var transpositions = 0
+        var k = 0
+        for (i in s1.indices) {
+            if (!s1Matches[i]) continue
+            while (!s2Matches[k]) k++
+            if (s1[i] != s2[k]) transpositions++
+            k++
+        }
+        val m = matches.toDouble()
+        val jaro = ((m / s1.length) + (m / s2.length) + ((m - transpositions / 2.0) / m)) / 3.0
+        var prefix = 0
+        for (i in 0 until min(4, min(s1.length, s2.length))) {
+            if (s1[i] == s2[i]) prefix++ else break
+        }
+        return jaro + prefix * 0.1 * (1.0 - jaro)
+    }
+
+    /**
+     * Ranks products for manual search UI using normalized text, aliases & fuzzy fallback.
      */
     fun filterAndRank(
         rawQuery: String,
@@ -158,11 +254,13 @@ object ProductMatcher {
                     product.barcode
                 ).joinToString(" ")
             )
+            val searchableTokens = searchable.split(' ').filter { it.isNotEmpty() }
             val aliasNorms = aliasesByProduct[product.id].orEmpty().map { it.normalizedAlias }
             val allMatch = queryTokens.all { tok ->
                 searchable.contains(tok) ||
                     product.barcode.contains(rawQuery.trim(), ignoreCase = true) ||
-                    aliasNorms.any { it.contains(tok) }
+                    aliasNorms.any { it.contains(tok) } ||
+                    searchableTokens.any { st -> fuzzySimilarity(tok, st) >= 0.80 }
             }
             if (!allMatch) return@mapNotNull null
 

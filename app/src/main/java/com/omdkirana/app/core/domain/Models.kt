@@ -48,7 +48,8 @@ data class CartItem(
     val unitPricePaise: Long,
     val purchasePricePaise: Long,
     val quantityMillis: Long,
-    val discountPaise: Long = 0L
+    val discountPaise: Long = 0L,
+    val isCustomWalkIn: Boolean = false
 ) {
     val grossTotalPaise: Long
         get() = MoneyUtils.computeLineTotalPaise(quantityMillis, unitPricePaise)
