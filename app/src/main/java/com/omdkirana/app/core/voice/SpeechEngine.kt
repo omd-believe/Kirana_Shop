@@ -46,6 +46,9 @@ interface SpeechEngine {
         onState: (SpeechEngineState) -> Unit,
         onResult: (SpeechEngineResult) -> Unit
     )
+    /** Stop capturing but still deliver the result. */
+    fun finishSpeaking() { stopListening() }
+
     fun stopListening()
     fun release()
 }

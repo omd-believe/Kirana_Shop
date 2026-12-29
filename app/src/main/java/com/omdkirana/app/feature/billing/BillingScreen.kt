@@ -171,6 +171,7 @@ fun BillingScreen(
                     }
                 ).also { it.startListening(languageTag, preferOffline = true) }
             }
+            override fun finishSpeaking() { helper?.finishSpeaking() }
             override fun stopListening() { helper?.stopListening() }
             override fun release() { helper?.stopListening() }
         }
@@ -191,18 +192,15 @@ fun BillingScreen(
     }
 
     val startVoiceCapture: () -> Unit = {
-        lastAudioClipFile = audioRecorder.startRecording()
+        // No parallel MediaRecorder: SpeechRecognizer needs the mic to itself.
+        lastAudioClipFile = null
         speechEngine.startListening(
             languageTag = speechLangTag,
             onState = { st ->
                 speechEngineState = st
                 isVoiceListening = st == SpeechEngineState.LISTENING
-                if (st != SpeechEngineState.LISTENING) {
-                    lastAudioClipFile = audioRecorder.stopRecording()
-                }
             },
             onResult = { res ->
-                lastAudioClipFile = audioRecorder.stopRecording()
                 when (res) {
                     is SpeechEngineResult.Partial -> voicePartialText = res.transcript
                     is SpeechEngineResult.Final -> {
@@ -305,7 +303,7 @@ fun BillingScreen(
                             .weight(1f)
                             .clickable {
                                 if (isVoiceListening) {
-                                    speechEngine.stopListening()
+                                    speechEngine.finishSpeaking()
                                 } else {
                                     val hasPerm = ContextCompat.checkSelfPermission(
                                         context,

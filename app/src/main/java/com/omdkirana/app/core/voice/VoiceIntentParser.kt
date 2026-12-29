@@ -143,20 +143,24 @@ object VoiceIntentParser {
         val tokens = lower.replace(Regex("[.?!]+$"), "").split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return listOf(VoiceIntent.Unknown(chunk))
 
+        // Commands must match whole words: "coffee" is not "off", "karachi" is not "kara".
+        val padded = " " + tokens.joinToString(" ") + " "
+        fun said(phrase: String) = padded.contains(" $phrase ")
+
         // Session-level commands
-        if (lower.contains("undo") || lower.contains("galat hai") || lower.contains("चूक झाली") || lower.contains("गलत है")) {
+        if (said("undo") || said("galat hai") || said("चूक झाली") || said("गलत है")) {
             return listOf(VoiceIntent.UndoLast)
         }
-        if (lower.contains("hold") || lower.contains("होल्ड")) {
+        if (said("hold") || said("होल्ड")) {
             return listOf(VoiceIntent.HoldBill)
         }
-        if (lower.contains("resume") || lower.contains("पुन्हा सुरू") || lower.contains("wapas lao")) {
+        if (said("resume") || said("पुन्हा सुरू") || said("wapas lao")) {
             return listOf(VoiceIntent.ResumeBill)
         }
         if (tokens.size <= 3 && (lower.contains("repeat") || lower == "ek aur" || lower == "same")) {
             return listOf(VoiceIntent.RepeatLast)
         }
-        if (lower.contains("upi")) return listOf(VoiceIntent.SelectPayment("UPI"))
+        if (said("upi")) return listOf(VoiceIntent.SelectPayment("UPI"))
         if (lower.contains("cash payment") || lower == "cash") return listOf(VoiceIntent.SelectPayment("CASH"))
         if (lower.contains("khata payment") || lower == "credit" || lower == "udhari") return listOf(VoiceIntent.SelectPayment("CREDIT"))
 
@@ -170,7 +174,7 @@ object VoiceIntentParser {
             if (custTokens.isNotEmpty()) return listOf(VoiceIntent.SelectCustomer(custTokens.joinToString(" ")))
         }
 
-        if (lower.contains("discount") || lower.contains("off") || lower.contains("छूट")) {
+        if (said("discount") || said("off") || said("छूट")) {
             val pctMatch = Regex("(\\d+)\\s*%").find(lower)
             if (pctMatch != null) {
                 return listOf(VoiceIntent.ApplyDiscount(percent = pctMatch.groupValues[1].toIntOrNull()))
@@ -184,7 +188,7 @@ object VoiceIntentParser {
         // If the chunk has explicit remove/update/price markers, parse as a single command clause
         val isRemove = tokens.any { it in setOf("hatao", "hatav", "nikalo", "kadha", "remove", "delete", "हटाओ", "निकालो", "काढा") }
         val isExplicitAdd = tokens.any { it in setOf("add", "taka", "ankhi", "aankhi", "टाका", "आणखी", "जोड़ो", "जोडा") }
-        val isUpdate = !isRemove && !isExplicitAdd && updateMarkers.any { lower.contains(it) }
+        val isUpdate = !isRemove && !isExplicitAdd && updateMarkers.any { said(it) }
         val hasCurrency = tokens.any { it in currencyTokens || it.startsWith("₹") } ||
             Regex("\\bfor\\s+\\d+|\\d+\\s+la\\b").containsMatchIn(lower)
 
@@ -239,6 +243,12 @@ object VoiceIntentParser {
                 if (current.productTokens.isEmpty()) current.qtyAppearedBeforeProduct = true
                 current.qtyMillis = 250000L
                 i += 2
+                continue
+            }
+
+            // "de do" / "kar do" = "give / do it", not the number 2
+            if ((tok == "do" || tok == "दो") && prevTok in setOf("de", "दे", "kar", "कर")) {
+                i++
                 continue
             }
 

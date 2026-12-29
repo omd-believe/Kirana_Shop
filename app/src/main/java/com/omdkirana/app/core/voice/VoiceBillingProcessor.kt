@@ -77,6 +77,9 @@ sealed class VoiceResolution {
         val displayMessage: String
     ) : VoiceResolution()
 
+    /** Recognised, but unit or price is unclear: tell the shopkeeper, never guess. */
+    data class NotAdded(val query: String, val reason: String) : VoiceResolution()
+
     data class UnitMismatch(
         val product: ProductEntity,
         val requestedUnit: String,
@@ -98,6 +101,25 @@ sealed class VoiceResolution {
  * and never commits sales.
  */
 object VoiceBillingProcessor {
+
+    private val countUnits = setOf(ProductUnits.PCS, ProductUnits.PKT, ProductUnits.BOTTLE, ProductUnits.BOX)
+    private val genericWords = setOf("biscuit", "biskut", "बिस्कुट", "chips", "चिप्स", "oil", "tel", "तेल", "dal", "डाळ", "दाल")
+
+    /** Quantity and unit for a catalogue item, or null when the spoken unit does not fit it. */
+    fun masterQuantity(mc: MasterCatalogEntity, quantityMillis: Long, requestedUnit: String?): Pair<Long, String>? {
+        val unit = QuantityUtils.normalizeUnit(requestedUnit)
+        QuantityUtils.convertToProductUnitMillis(quantityMillis, unit, mc.defaultUnit)
+            ?.let { return it to mc.defaultUnit }
+        if (mc.defaultUnit !in countUnits) return null
+        if (unit in countUnits) return quantityMillis to mc.defaultUnit
+        // A "1 kg" or "1 L" pack costs the same per kg or litre
+        val base = when (mc.packSizeLabel.lowercase()) {
+            "1 kg" -> ProductUnits.KG
+            "1 l" -> ProductUnits.LTR
+            else -> return null
+        }
+        return QuantityUtils.convertToProductUnitMillis(quantityMillis, unit, base)?.let { it to base }
+    }
 
     fun processTranscript(
         transcript: String,
@@ -275,18 +297,22 @@ object VoiceBillingProcessor {
                         when (val masterMatch = ProductMatcher.matchMasterCatalog(query, masterCatalog)) {
                             is MasterCatalogMatchResult.ExactSingle -> {
                                 val mc = masterMatch.item
-                                val convertedMillis = QuantityUtils.convertToProductUnitMillis(
-                                    quantityMillis = quantityMillis,
-                                    fromUnit = requestedUnit,
-                                    toUnit = mc.defaultUnit
-                                ) ?: quantityMillis
-                                val targetUnit = if (QuantityUtils.convertToProductUnitMillis(quantityMillis, requestedUnit, mc.defaultUnit) != null) mc.defaultUnit else (requestedUnit ?: mc.defaultUnit)
+                                val (convertedMillis, targetUnit) = masterQuantity(mc, quantityMillis, requestedUnit)
+                                    ?: return VoiceResolution.NotAdded(
+                                        query,
+                                        "Not added: ${mc.canonicalName} is sold in ${mc.defaultUnit}, not $requestedUnit"
+                                    )
+                                val spoken = spokenPricePaise?.takeIf { it > 0L }
+                                if (spoken != null && spokenPriceMode == SpokenPriceMode.AMBIGUOUS &&
+                                    convertedMillis != QuantityUtils.ONE_UNIT_MILLIS
+                                ) {
+                                    return VoiceResolution.NotAdded(query, "Not added: say price 'per' or 'total' for $query")
+                                }
                                 val unitPrice = when {
-                                    spokenPricePaise != null && spokenPricePaise > 0L -> {
-                                        if (spokenPriceMode == SpokenPriceMode.PER_UNIT || convertedMillis == QuantityUtils.ONE_UNIT_MILLIS) spokenPricePaise
-                                        else (spokenPricePaise * 1000L) / convertedMillis.coerceAtLeast(1L)
-                                    }
-                                    else -> mc.defaultPricePaise
+                                    spoken == null -> mc.defaultPricePaise
+                                    spokenPriceMode == SpokenPriceMode.TOTAL ->
+                                        (spoken * 1000L) / convertedMillis.coerceAtLeast(1L)
+                                    else -> spoken
                                 }
                                 val qtyLabel = QuantityUtils.formatQuantity(convertedMillis, targetUnit)
                                 return VoiceResolution.MasterCatalogItem(
@@ -316,19 +342,19 @@ object VoiceBillingProcessor {
                                 if (subWords.size >= 2) {
                                     for (dropStart in 1 until subWords.size) {
                                         val subQuery = subWords.drop(dropStart).joinToString(" ")
+                                        if (subQuery.lowercase() in genericWords) continue
                                         val subStock = ProductMatcher.match(subQuery, products, aliases, voiceCorrections)
-                                        if (subStock is ProductMatchResult.ExactSingle && subStock.score >= 0.85 && subStock.matchedBy != "phonetic") {
-                                            val p = subStock.product
-                                            val conv = QuantityUtils.convertToProductUnitMillis(quantityMillis, requestedUnit, p.unit) ?: quantityMillis
-                                            val qtyLbl = QuantityUtils.formatQuantity(conv, p.unit)
-                                            return VoiceResolution.AddToCart(p, conv, null, "Added $qtyLbl ${p.name}")
-                                        }
+                                        val stockOk = subStock is ProductMatchResult.ExactSingle &&
+                                            subStock.score >= 0.85 && subStock.matchedBy != "phonetic_skeleton"
                                         val subMaster = ProductMatcher.matchMasterCatalog(subQuery, masterCatalog)
-                                        if (subMaster is MasterCatalogMatchResult.ExactSingle && subMaster.score >= 0.85 && subMaster.matchedBy != "master_phonetic") {
-                                            val mc = subMaster.item
-                                            val conv = QuantityUtils.convertToProductUnitMillis(quantityMillis, requestedUnit, mc.defaultUnit) ?: quantityMillis
-                                            val qtyLbl = QuantityUtils.formatQuantity(conv, mc.defaultUnit)
-                                            return VoiceResolution.MasterCatalogItem(mc, conv, mc.defaultUnit, mc.defaultPricePaise, "Added $qtyLbl ${mc.canonicalName}")
+                                        val masterOk = subMaster is MasterCatalogMatchResult.ExactSingle &&
+                                            subMaster.score >= 0.85 && subMaster.matchedBy != "master_phonetic"
+                                        if (stockOk || masterOk) {
+                                            // Same unit and price rules as a direct match
+                                            return resolveMatch(
+                                                subQuery, quantityMillis, requestedUnit, spokenPricePaise, spokenPriceMode,
+                                                intentType, products, aliases, voiceCorrections, masterCatalog
+                                            )
                                         }
                                     }
                                 }
@@ -339,6 +365,9 @@ object VoiceBillingProcessor {
                     // Only create a walk-in custom item when user explicitly spoke a price (> ₹0).
                     // Never insert ₹0 STT noise cards into cartItems!
                     if (spokenPricePaise != null && spokenPricePaise > 0L) {
+                        if (spokenPriceMode == SpokenPriceMode.AMBIGUOUS && quantityMillis != QuantityUtils.ONE_UNIT_MILLIS) {
+                            return VoiceResolution.NotAdded(query, "Not added: say price 'per' or 'total' for $query")
+                        }
                         val unit = requestedUnit?.takeIf { it.isNotBlank() } ?: ProductUnits.PCS
                         val unitPrice = when {
                             spokenPriceMode == SpokenPriceMode.PER_UNIT || quantityMillis == QuantityUtils.ONE_UNIT_MILLIS -> spokenPricePaise

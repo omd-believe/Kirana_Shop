@@ -14,6 +14,7 @@ import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.domain.CartItem
 import com.omdkirana.app.core.domain.CheckoutRequest
 import com.omdkirana.app.core.domain.PaymentAllocation
+import com.omdkirana.app.core.voice.SpokenPriceMode
 import com.omdkirana.app.core.voice.VoiceBillingProcessor
 import com.omdkirana.app.core.voice.VoiceResolution
 import com.omdkirana.app.core.voice.VoiceResolutionIntentType
@@ -145,6 +146,8 @@ class BillingViewModel(
                     put("purchasePricePaise", item.purchasePricePaise)
                     put("quantityMillis", item.quantityMillis)
                     put("discountPaise", item.discountPaise)
+                    put("isCustomWalkIn", item.isCustomWalkIn)
+                    put("masterCatalogId", item.masterCatalogId ?: JSONObject.NULL)
                 })
             }
         }.toString()
@@ -189,7 +192,7 @@ class BillingViewModel(
             container.salesRepository.deleteHeldBill(held.id)
             updateAndPersist {
                 BillingUiState(
-                    cartItems = items,
+                    cartItems = mergeLines(items),
                     discountPaise = held.discountPaise,
                     selectedCustomer = cust,
                     voiceStatusMessage = "Resumed: ${held.label}"
@@ -366,8 +369,9 @@ class BillingViewModel(
         val cleanName = name.trim().ifBlank { "Walk-in Item" }
         undoSnapshot = _uiState.value
         updateAndPersist { state ->
-            val updated = state.cartItems + CartItem(
-                productId = if (masterCatalogId != null) "mc_$masterCatalogId" else "custom_${IdGenerator.newUuid()}",
+            val id = if (masterCatalogId != null) "mc_$masterCatalogId" else "custom_${IdGenerator.newUuid()}"
+            val line = CartItem(
+                productId = id,
                 name = cleanName,
                 unit = unit,
                 unitPricePaise = unitPricePaise.coerceAtLeast(0L),
@@ -376,6 +380,8 @@ class BillingViewModel(
                 isCustomWalkIn = true,
                 masterCatalogId = masterCatalogId
             )
+            // Cart rows are keyed by productId: a duplicate key crashes LazyColumn.
+            val updated = mergeLines(state.cartItems + line)
             state.copy(cartItems = updated, searchQuery = "", canUndo = true)
         }
     }
@@ -486,9 +492,11 @@ class BillingViewModel(
                     }
                     is VoiceResolution.NeedsDisambiguation -> {
                         if (pendingDisambig == null) pendingDisambig = res
+                        else messages.add("Say again: ${res.query}")
                     }
                     is VoiceResolution.AmbiguousPrice -> {
                         if (pendingPrice == null) pendingPrice = res
+                        else messages.add("Say again: ${res.product.name}")
                     }
                     is VoiceResolution.MasterCatalogItem -> {
                         addWalkInCustomItem(
@@ -512,6 +520,9 @@ class BillingViewModel(
                     is VoiceResolution.UnknownProduct -> {
                         if (unknownQuery == null) unknownQuery = res.query
                         messages.add("Not found: ${res.query}")
+                    }
+                    is VoiceResolution.NotAdded -> {
+                        messages.add(res.reason)
                     }
                     is VoiceResolution.UnitMismatch -> {
                         messages.add("${res.product.name} is sold in ${res.productUnit}, not ${res.requestedUnit}.")
@@ -573,12 +584,27 @@ class BillingViewModel(
             }
             return
         }
+        val spoken = pending.spokenPricePaise
+        if (spoken != null && pending.spokenPriceMode == SpokenPriceMode.AMBIGUOUS &&
+            convertedMillis != QuantityUtils.ONE_UNIT_MILLIS
+        ) {
+            _uiState.update {
+                it.copy(
+                    voicePendingDisambiguation = null,
+                    voicePendingAmbiguousPrice = VoiceResolution.AmbiguousPrice(product, convertedMillis, spoken)
+                )
+            }
+            return
+        }
+        val unitPrice = if (spoken != null && pending.spokenPriceMode == SpokenPriceMode.TOTAL) {
+            (spoken * 1000L) / convertedMillis.coerceAtLeast(1L)
+        } else spoken
         viewModelScope.launch {
             container.inventoryRepository.recordConfirmedVoiceCorrection(shopId, pending.query, product.id)
         }
         when (pending.intentType) {
             VoiceResolutionIntentType.ADD -> {
-                addProductToCart(product, convertedMillis, pending.spokenPricePaise)
+                addProductToCart(product, convertedMillis, unitPrice)
                 _uiState.update {
                     it.copy(
                         voicePendingDisambiguation = null,
@@ -609,15 +635,29 @@ class BillingViewModel(
 
     fun resolveMasterDisambiguation(item: MasterCatalogEntity) {
         val pending = _uiState.value.voicePendingDisambiguation ?: return
-        val convertedMillis = QuantityUtils.convertToProductUnitMillis(
-            quantityMillis = pending.quantityMillis,
-            fromUnit = pending.requestedUnit,
-            toUnit = item.defaultUnit
-        ) ?: pending.quantityMillis
-        val unitPrice = pending.spokenPricePaise?.takeIf { it > 0L } ?: item.defaultPricePaise
+        val fitted = VoiceBillingProcessor.masterQuantity(item, pending.quantityMillis, pending.requestedUnit)
+        val convertedMillis = fitted?.first
+        val unit = fitted?.second ?: item.defaultUnit
+        val spoken = pending.spokenPricePaise?.takeIf { it > 0L }
+        val unclearPrice = spoken != null && pending.spokenPriceMode == SpokenPriceMode.AMBIGUOUS &&
+            convertedMillis != QuantityUtils.ONE_UNIT_MILLIS
+        if (convertedMillis == null || unclearPrice) {
+            _uiState.update {
+                it.copy(
+                    voicePendingDisambiguation = null,
+                    voiceStatusMessage = "Not added: check unit/price for ${item.canonicalName}"
+                )
+            }
+            return
+        }
+        val unitPrice = when {
+            spoken == null -> item.defaultPricePaise
+            pending.spokenPriceMode == SpokenPriceMode.TOTAL -> (spoken * 1000L) / convertedMillis.coerceAtLeast(1L)
+            else -> spoken
+        }
         addWalkInCustomItem(
             name = item.canonicalName,
-            unit = item.defaultUnit,
+            unit = unit,
             unitPricePaise = unitPrice,
             quantityMillis = convertedMillis,
             masterCatalogId = item.id
@@ -625,7 +665,7 @@ class BillingViewModel(
         _uiState.update {
             it.copy(
                 voicePendingDisambiguation = null,
-                voiceStatusMessage = "Added ${QuantityUtils.formatQuantity(convertedMillis, item.defaultUnit)} ${item.canonicalName}"
+                voiceStatusMessage = "Added ${QuantityUtils.formatQuantity(convertedMillis, unit)} ${item.canonicalName}"
             )
         }
     }
@@ -695,6 +735,14 @@ class BillingViewModel(
         }
     }
 
+    private fun mergeLines(items: List<CartItem>): List<CartItem> =
+        items.groupBy { it.productId }.values.map { same ->
+            same.last().copy(
+                quantityMillis = same.sumOf { it.quantityMillis },
+                discountPaise = same.sumOf { it.discountPaise }
+            )
+        }
+
     private inline fun updateAndPersist(transform: (BillingUiState) -> BillingUiState) {
         _uiState.update(transform)
         saveDraftCart(_uiState.value)
@@ -751,7 +799,7 @@ class BillingViewModel(
                     )
                 }
             }
-            BillingUiState(cartItems = items, discountPaise = discount)
+            BillingUiState(cartItems = mergeLines(items), discountPaise = discount)
         } catch (_: Exception) {
             BillingUiState()
         }
