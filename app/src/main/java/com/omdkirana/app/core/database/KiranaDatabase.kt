@@ -1,0 +1,186 @@
+package com.omdkirana.app.core.database
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.omdkirana.app.core.database.dao.BusinessDao
+import com.omdkirana.app.core.database.dao.CustomerDao
+import com.omdkirana.app.core.database.dao.ProductDao
+import com.omdkirana.app.core.database.dao.SaleDao
+import com.omdkirana.app.core.database.dao.ShopDao
+import com.omdkirana.app.core.database.entity.AppSettingsEntity
+import com.omdkirana.app.core.database.entity.AuditLogEntity
+import com.omdkirana.app.core.database.entity.BrandEntity
+import com.omdkirana.app.core.database.entity.CategoryEntity
+import com.omdkirana.app.core.database.entity.CustomerEntity
+import com.omdkirana.app.core.database.entity.CustomerLedgerEntity
+import com.omdkirana.app.core.database.entity.DailyClosingEntity
+import com.omdkirana.app.core.database.entity.DeviceEntity
+import com.omdkirana.app.core.database.entity.ExpenseEntity
+import com.omdkirana.app.core.database.entity.PaymentEntity
+import com.omdkirana.app.core.database.entity.ProductBarcodeEntity
+import com.omdkirana.app.core.database.entity.ProductEntity
+import com.omdkirana.app.core.database.entity.ProductFamilyEntity
+import com.omdkirana.app.core.database.entity.PurchaseEntity
+import com.omdkirana.app.core.database.entity.PurchaseItemEntity
+import com.omdkirana.app.core.database.entity.SaleEntity
+import com.omdkirana.app.core.database.entity.SaleItemEntity
+import com.omdkirana.app.core.database.entity.ShopEntity
+import com.omdkirana.app.core.database.entity.StockMovementEntity
+import com.omdkirana.app.core.database.entity.SupplierEntity
+import com.omdkirana.app.core.database.entity.SupplierLedgerEntity
+import com.omdkirana.app.core.database.entity.SyncQueueEntity
+import com.omdkirana.app.core.database.entity.UserEntity
+
+@Database(
+    entities = [
+        ShopEntity::class,
+        UserEntity::class,
+        DeviceEntity::class,
+        BrandEntity::class,
+        ProductFamilyEntity::class,
+        ProductEntity::class,
+        ProductBarcodeEntity::class,
+        CategoryEntity::class,
+        CustomerEntity::class,
+        SupplierEntity::class,
+        SaleEntity::class,
+        SaleItemEntity::class,
+        PaymentEntity::class,
+        PurchaseEntity::class,
+        PurchaseItemEntity::class,
+        StockMovementEntity::class,
+        CustomerLedgerEntity::class,
+        SupplierLedgerEntity::class,
+        ExpenseEntity::class,
+        DailyClosingEntity::class,
+        SyncQueueEntity::class,
+        AuditLogEntity::class,
+        AppSettingsEntity::class
+    ],
+    version = 4,
+    exportSchema = true
+)
+abstract class KiranaDatabase : RoomDatabase() {
+
+    abstract fun shopDao(): ShopDao
+    abstract fun productDao(): ProductDao
+    abstract fun saleDao(): SaleDao
+    abstract fun customerDao(): CustomerDao
+    abstract fun businessDao(): BusinessDao
+
+    companion object {
+        private const val DB_NAME = "omd_kirana.db"
+
+        @Volatile
+        private var INSTANCE: KiranaDatabase? = null
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE products ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN expiryDateMillis INTEGER")
+                db.execSQL("ALTER TABLE products ADD COLUMN imageUri TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `product_barcodes` (
+                        `id` TEXT NOT NULL,
+                        `shopId` TEXT NOT NULL,
+                        `productId` TEXT NOT NULL,
+                        `barcode` TEXT NOT NULL,
+                        `isPrimary` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`productId`) REFERENCES `products`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_product_barcodes_shopId` ON `product_barcodes` (`shopId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_product_barcodes_productId` ON `product_barcodes` (`productId`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_product_barcodes_shopId_barcode` ON `product_barcodes` (`shopId`, `barcode`)")
+                // Migrate existing non-empty product barcodes as primary aliases
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `product_barcodes` (`id`, `shopId`, `productId`, `barcode`, `isPrimary`, `createdAt`)
+                    SELECT 'pb_' || `id`, `shopId`, `id`, TRIM(`barcode`), 1, `createdAt`
+                    FROM `products`
+                    WHERE TRIM(`barcode`) != ''
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `brands` (
+                        `id` TEXT NOT NULL,
+                        `shopId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_brands_shopId` ON `brands` (`shopId`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_brands_shopId_name` ON `brands` (`shopId`, `name`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `product_families` (
+                        `id` TEXT NOT NULL,
+                        `shopId` TEXT NOT NULL,
+                        `brandId` TEXT,
+                        `name` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`brandId`) REFERENCES `brands`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_product_families_shopId` ON `product_families` (`shopId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_product_families_brandId` ON `product_families` (`brandId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_product_families_shopId_name` ON `product_families` (`shopId`, `name`)")
+
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `brandId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `brandName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `familyId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `familyName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `variantLabel` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_brandId` ON `products` (`brandId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_familyId` ON `products` (`familyId`)")
+            }
+        }
+
+        /**
+         * Explicit migration registry. Never use fallbackToDestructiveMigration in production.
+         */
+        val MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4
+        )
+
+        fun getInstance(context: Context): KiranaDatabase {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    KiranaDatabase::class.java,
+                    DB_NAME
+                )
+                    .addMigrations(*MIGRATIONS)
+                    .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+                    .build()
+                    .also { INSTANCE = it }
+            }
+        }
+    }
+}

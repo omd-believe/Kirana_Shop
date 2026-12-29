@@ -1,0 +1,182 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDocPath(shopId, uid) {
+      return /databases/$(database)/documents/shops/$(shopId)/users/$(uid);
+    }
+
+    function shopDocPath(shopId) {
+      return /databases/$(database)/documents/shops/$(shopId);
+    }
+
+    function isShopMember(shopId) {
+      return isSignedIn() &&
+        exists(userDocPath(shopId, request.auth.uid)) &&
+        get(userDocPath(shopId, request.auth.uid)).data.isActive == true;
+    }
+
+    function hasRole(shopId, roles) {
+      return isShopMember(shopId) &&
+        get(userDocPath(shopId, request.auth.uid)).data.role in roles;
+    }
+
+    function isValidRole(role) {
+      return role in ['OWNER', 'MANAGER', 'CASHIER', 'VIEWER'];
+    }
+
+    function requiresShopId(shopId) {
+      return 'shopId' in request.resource.data &&
+        request.resource.data.shopId is string &&
+        request.resource.data.shopId == shopId;
+    }
+
+    match /shops/{shopId} {
+      allow read: if isShopMember(shopId);
+
+      // Atomic shop + owner bootstrap: must be signed in, set ownerUid == auth.uid,
+      // shop must not already exist, and the same batch must create the OWNER user doc.
+      allow create: if isSignedIn() &&
+        !exists(shopDocPath(shopId)) &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        existsAfter(userDocPath(shopId, request.auth.uid)) &&
+        getAfter(userDocPath(shopId, request.auth.uid)).data.role == 'OWNER' &&
+        getAfter(userDocPath(shopId, request.auth.uid)).data.isActive == true;
+
+      // Only OWNER can update shop; ownerUid cannot be reassigned by clients.
+      allow update: if hasRole(shopId, ['OWNER']) &&
+        request.resource.data.ownerUid == resource.data.ownerUid;
+
+      allow delete: if false;
+
+      match /users/{userId} {
+        allow read: if isShopMember(shopId);
+
+        // Either an existing OWNER creates a staff member with a valid role,
+        // OR an authenticated user atomically bootstraps themselves as OWNER of a brand-new shop.
+        allow create: if (
+          hasRole(shopId, ['OWNER']) &&
+          isValidRole(request.resource.data.role) &&
+          request.resource.data.isActive is bool
+        ) || (
+          isSignedIn() &&
+          request.auth.uid == userId &&
+          request.resource.data.role == 'OWNER' &&
+          request.resource.data.isActive == true &&
+          !exists(userDocPath(shopId, userId)) &&
+          !exists(shopDocPath(shopId)) &&
+          existsAfter(shopDocPath(shopId)) &&
+          getAfter(shopDocPath(shopId)).data.ownerUid == request.auth.uid
+        );
+
+        // Only OWNER can update users, with valid roles; OWNER cannot self-escalate/lock out.
+        allow update: if hasRole(shopId, ['OWNER']) &&
+          isValidRole(request.resource.data.role) &&
+          request.resource.data.isActive is bool &&
+          (
+            request.auth.uid != userId ||
+            (request.resource.data.role == resource.data.role &&
+             request.resource.data.isActive == resource.data.isActive)
+          );
+
+        allow delete: if false;
+      }
+
+      match /shop_meta/{docId} {
+        allow read: if isShopMember(shopId);
+        allow write: if hasRole(shopId, ['OWNER']) &&
+          (!('id' in request.resource.data) || request.resource.data.id == shopId);
+      }
+
+      match /sales/{saleId} {
+        allow read: if isShopMember(shopId);
+        allow create: if hasRole(shopId, ['OWNER', 'MANAGER', 'CASHIER']) &&
+          requiresShopId(shopId);
+        allow update, delete: if false; // Preserve immutable historical financial records
+      }
+
+      match /payments/{paymentId} {
+        allow read: if isShopMember(shopId);
+        allow create: if hasRole(shopId, ['OWNER', 'MANAGER', 'CASHIER']) &&
+          requiresShopId(shopId);
+        allow update, delete: if false; // Preserve immutable historical payment records
+      }
+
+      match /products/{productId} {
+        allow read: if isShopMember(shopId);
+        allow create: if hasRole(shopId, ['OWNER', 'MANAGER']) &&
+          requiresShopId(shopId);
+        allow update: if hasRole(shopId, ['OWNER', 'MANAGER']) &&
+          requiresShopId(shopId) &&
+          request.resource.data.shopId == resource.data.shopId;
+        allow delete: if false; // Historical bills reference product IDs; deactivate instead
+      }
+
+      match /product_barcodes/{barcodeId} {
+        allow read: if isShopMember(shopId);
+        allow create, update: if hasRole(shopId, ['OWNER', 'MANAGER']) &&
+          requiresShopId(shopId);
+        allow delete: if hasRole(shopId, ['OWNER', 'MANAGER']);
+      }
+
+      match /brands/{brandId} {
+        allow read: if isShopMember(shopId);
+        allow create, update: if hasRole(shopId, ['OWNER', 'MANAGER']) &&
+          requiresShopId(shopId);
+        allow delete: if false;
+      }
+
+      match /product_families/{familyId} {
+        allow read: if isShopMember(shopId);
+        allow create, update: if hasRole(shopId, ['OWNER', 'MANAGER']) &&
+          requiresShopId(shopId);
+        allow delete: if false;
+      }
+
+      match /purchases/{purchaseId} {
+        allow read: if isShopMember(shopId);
+        allow create: if hasRole(shopId, ['OWNER', 'MANAGER']) &&
+          requiresShopId(shopId);
+        allow update, delete: if false;
+      }
+
+      match /stock_movements/{movementId} {
+        allow read: if isShopMember(shopId);
+        allow create: if hasRole(shopId, ['OWNER', 'MANAGER', 'CASHIER']) &&
+          requiresShopId(shopId);
+        allow update, delete: if false;
+      }
+
+      match /customers/{customerId} {
+        allow read: if isShopMember(shopId);
+        allow create: if hasRole(shopId, ['OWNER', 'MANAGER', 'CASHIER']) &&
+          requiresShopId(shopId);
+        allow update: if hasRole(shopId, ['OWNER', 'MANAGER', 'CASHIER']) &&
+          requiresShopId(shopId) &&
+          request.resource.data.shopId == resource.data.shopId;
+        allow delete: if false;
+      }
+
+      match /expenses/{expenseId} {
+        allow read: if isShopMember(shopId);
+        allow create: if hasRole(shopId, ['OWNER', 'MANAGER']) &&
+          requiresShopId(shopId);
+        allow update, delete: if false;
+      }
+
+      match /devices/{deviceId} {
+        allow read: if isShopMember(shopId);
+        allow write: if hasRole(shopId, ['OWNER']);
+      }
+    }
+
+    // Explicit default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

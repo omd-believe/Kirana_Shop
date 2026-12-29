@@ -1,0 +1,29 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+*.apk
+*.aab
+*.ap_
+
+# Local environment & IDE
+local.properties
+.idea/
+.vscode/
+*.iml
+.DS_Store
+
+# Sensitive credentials & Firebase config
+app/google-services.json
+*service-account*.json
+*.keystore
+*.jks
+*.p12
+*.pem
+.env
+.env.*
+
+# Node & Firebase emulator artifacts
+firestore-tests/node_modules/
+firestore-debug.log
+firebase-debug.log
