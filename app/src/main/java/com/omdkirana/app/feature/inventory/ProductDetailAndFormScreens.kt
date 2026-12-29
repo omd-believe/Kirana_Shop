@@ -52,6 +52,7 @@ import com.omdkirana.app.core.common.ProductUnits
 import com.omdkirana.app.core.common.QuantityUtils
 import com.omdkirana.app.core.common.TimeUtils
 import com.omdkirana.app.core.data.AppContainer
+import com.omdkirana.app.core.data.DuplicateAliasException
 import com.omdkirana.app.core.data.DuplicateBarcodeException
 import com.omdkirana.app.core.domain.StockMovementType
 import com.omdkirana.app.core.ui.components.AppTopBar
@@ -89,12 +90,15 @@ fun ProductDetailScreen(
         .collectAsState(initial = emptyList())
     val barcodes by container.inventoryRepository.observeBarcodesForProduct(productId)
         .collectAsState(initial = emptyList())
+    val aliases by container.inventoryRepository.observeAliasesForProduct(productId)
+        .collectAsState(initial = emptyList())
 
     var activeAdjustmentType by remember { mutableStateOf<StockMovementType?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var aliasError by remember { mutableStateOf<String?>(null) }
     var confirmAliasCode by remember { mutableStateOf<String?>(null) }
+    var showAddTextAliasDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingAliasBarcode, product?.id) {
         val code = pendingAliasBarcode?.trim()
@@ -280,6 +284,59 @@ fun ProductDetailScreen(
                 }
 
                 item {
+                    SectionHeader(title = "Voice & Search Aliases")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (aliases.isEmpty()) {
+                                Text(
+                                    text = "No spoken/local aliases yet (e.g. साखर, chini, sakhar).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                aliases.forEach { alias ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(alias.aliasText, style = MaterialTheme.typography.bodyMedium)
+                                            Text(
+                                                "Normalized: ${alias.normalizedAlias}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            scope.launch { container.inventoryRepository.deleteProductAlias(alias.id) }
+                                        }) {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = stringResource(R.string.delete), tint = ErrorRed)
+                                        }
+                                    }
+                                }
+                            }
+                            SecondaryButton(
+                                text = "Add Alias (Hindi / Marathi / English)",
+                                onClick = {
+                                    aliasError = null
+                                    showAddTextAliasDialog = true
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                item {
                     SectionHeader(title = stringResource(R.string.adjust_stock))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -331,7 +388,7 @@ fun ProductDetailScreen(
         }
     }
 
-    confirmAliasCode?.let { code ->
+            confirmAliasCode?.let { code ->
         val p = product
         if (p != null) {
             ConfirmationDialog(
@@ -374,6 +431,52 @@ fun ProductDetailScreen(
             },
             onDismiss = { showDeleteConfirm = false }
         )
+    }
+
+    if (showAddTextAliasDialog) {
+        val p = product
+        if (p != null) {
+            var aliasInput by remember { mutableStateOf("") }
+            var dialogErr by remember { mutableStateOf<String?>(null) }
+            AlertDialog(
+                onDismissRequest = { showAddTextAliasDialog = false },
+                title = { Text("Add Product Alias") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = aliasInput,
+                            onValueChange = { aliasInput = it; dialogErr = null },
+                            label = { Text("Alias (e.g. साखर, चीनी, sakhar)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        dialogErr?.let { err ->
+                            Text(err, color = ErrorRed, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        scope.launch {
+                            try {
+                                val saved = container.inventoryRepository.addProductAlias(p.shopId, p.id, aliasInput)
+                                infoMessage = "Alias \"${saved.aliasText}\" saved."
+                                showAddTextAliasDialog = false
+                            } catch (e: DuplicateAliasException) {
+                                dialogErr = e.message
+                            } catch (e: Exception) {
+                                dialogErr = e.message ?: "Invalid alias"
+                            }
+                        }
+                    }) { Text(stringResource(R.string.save)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAddTextAliasDialog = false }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            )
+        }
     }
 
     activeAdjustmentType?.let { type ->

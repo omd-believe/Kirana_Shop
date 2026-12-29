@@ -119,6 +119,32 @@ data class ProductBarcodeEntity(
 )
 
 @Entity(
+    tableName = "product_aliases",
+    foreignKeys = [
+        ForeignKey(
+            entity = ProductEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["productId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["shopId"]),
+        Index(value = ["productId"]),
+        Index(value = ["shopId", "normalizedAlias"], unique = true)
+    ]
+)
+data class ProductAliasEntity(
+    @PrimaryKey val id: String,
+    val shopId: String,
+    val productId: String,
+    val aliasText: String,
+    val normalizedAlias: String,
+    val languageTag: String = "mixed", // en, hi, mr, mixed
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
     tableName = "stock_movements",
     indices = [
         Index(value = ["shopId"]),

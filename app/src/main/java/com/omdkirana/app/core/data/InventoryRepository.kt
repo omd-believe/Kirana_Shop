@@ -1,11 +1,14 @@
 package com.omdkirana.app.core.data
 
+import com.omdkirana.app.core.catalog.ProductMatcher
+import com.omdkirana.app.core.catalog.ProductTextNormalizer
 import com.omdkirana.app.core.common.IdGenerator
 import com.omdkirana.app.core.common.MoneyUtils
 import com.omdkirana.app.core.database.dao.BusinessDao
 import com.omdkirana.app.core.database.dao.ProductDao
 import com.omdkirana.app.core.database.entity.BrandEntity
 import com.omdkirana.app.core.database.entity.CategoryEntity
+import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductBarcodeEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.database.entity.ProductFamilyEntity
@@ -18,10 +21,14 @@ import com.omdkirana.app.core.database.entity.SyncQueueEntity
 import com.omdkirana.app.core.domain.PurchaseCartItem
 import com.omdkirana.app.core.domain.StockMovementType
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import org.json.JSONObject
 
 class DuplicateBarcodeException(val barcode: String, val existingProductName: String) :
     IllegalArgumentException("Barcode $barcode already assigned to $existingProductName")
+
+class DuplicateAliasException(val aliasText: String, val existingProductName: String) :
+    IllegalArgumentException("Alias \"$aliasText\" is already assigned to $existingProductName")
 
 class InventoryRepository(
     private val productDao: ProductDao,
@@ -36,7 +43,12 @@ class InventoryRepository(
         return if (query.isBlank()) {
             productDao.observeAllProducts(shopId)
         } else {
-            productDao.searchProducts(shopId, query.trim())
+            kotlinx.coroutines.flow.combine(
+                productDao.observeAllProducts(shopId),
+                productDao.observeAllAliases(shopId)
+            ) { allProducts, allAliases ->
+                ProductMatcher.filterAndRank(query, allProducts, allAliases)
+            }
         }
     }
 
@@ -82,6 +94,77 @@ class InventoryRepository(
 
     fun observeBarcodesForProduct(productId: String): Flow<List<ProductBarcodeEntity>> =
         productDao.observeBarcodesForProduct(productId)
+
+    fun observeAliasesForProduct(productId: String): Flow<List<ProductAliasEntity>> =
+        productDao.observeAliasesForProduct(productId)
+
+    fun observeAllAliases(shopId: String): Flow<List<ProductAliasEntity>> =
+        productDao.observeAllAliases(shopId)
+
+    suspend fun getAllAliasesOnce(shopId: String): List<ProductAliasEntity> =
+        productDao.getAllAliasesOnce(shopId)
+
+    suspend fun getAllActiveProductsOnce(shopId: String): List<ProductEntity> =
+        productDao.observeAllProducts(shopId).firstOrNull() ?: emptyList()
+
+    suspend fun addProductAlias(
+        shopId: String,
+        productId: String,
+        aliasText: String,
+        languageTag: String = "mixed"
+    ): ProductAliasEntity {
+        val clean = aliasText.trim()
+        val normalized = ProductTextNormalizer.normalize(clean)
+        require(clean.isNotEmpty() && normalized.isNotEmpty()) { "Enter a valid product alias" }
+
+        val existing = productDao.findAliasByNormalized(shopId, normalized)
+        if (existing != null) {
+            val ownerName = productDao.getProductById(existing.productId)?.name ?: "another product"
+            throw DuplicateAliasException(clean, ownerName)
+        }
+        val alias = ProductAliasEntity(
+            id = IdGenerator.newUuid(),
+            shopId = shopId,
+            productId = productId,
+            aliasText = clean,
+            normalizedAlias = normalized,
+            languageTag = languageTag
+        )
+        productDao.insertProductAlias(alias)
+        return alias
+    }
+
+    suspend fun updateProductAlias(
+        shopId: String,
+        aliasId: String,
+        productId: String,
+        newAliasText: String,
+        languageTag: String = "mixed"
+    ): ProductAliasEntity {
+        val clean = newAliasText.trim()
+        val normalized = ProductTextNormalizer.normalize(clean)
+        require(clean.isNotEmpty() && normalized.isNotEmpty()) { "Enter a valid product alias" }
+
+        val existing = productDao.findAliasByNormalized(shopId, normalized)
+        if (existing != null && existing.id != aliasId) {
+            val ownerName = productDao.getProductById(existing.productId)?.name ?: "another product"
+            throw DuplicateAliasException(clean, ownerName)
+        }
+        val updated = ProductAliasEntity(
+            id = aliasId,
+            shopId = shopId,
+            productId = productId,
+            aliasText = clean,
+            normalizedAlias = normalized,
+            languageTag = languageTag
+        )
+        productDao.upsertProductAlias(updated)
+        return updated
+    }
+
+    suspend fun deleteProductAlias(aliasId: String) {
+        productDao.deleteProductAlias(aliasId)
+    }
 
     suspend fun findByBarcode(shopId: String, barcode: String): ProductEntity? {
         val clean = barcode.trim()

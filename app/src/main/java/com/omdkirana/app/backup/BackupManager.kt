@@ -13,6 +13,7 @@ import com.omdkirana.app.core.database.entity.CustomerLedgerEntity
 import com.omdkirana.app.core.database.entity.DailyClosingEntity
 import com.omdkirana.app.core.database.entity.ExpenseEntity
 import com.omdkirana.app.core.database.entity.PaymentEntity
+import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductBarcodeEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.database.entity.ProductFamilyEntity
@@ -53,7 +54,7 @@ class BackupManager(
     private val database: KiranaDatabase
 ) {
     companion object {
-        private const val BACKUP_FORMAT_VERSION = 4
+        private const val BACKUP_FORMAT_VERSION = 5
         private const val SALT_BYTES = 16
         private const val IV_BYTES = 12
         private const val PBKDF2_ITERATIONS = 10000
@@ -110,6 +111,7 @@ class BackupManager(
         val categories = parseCategories(root.optJSONArray("categories") ?: JSONArray(), shop.id)
         val products = parseProducts(root.optJSONArray("products") ?: JSONArray(), shop.id)
         val productBarcodes = parseProductBarcodes(root.optJSONArray("productBarcodes") ?: JSONArray(), shop.id)
+        val productAliases = parseProductAliases(root.optJSONArray("productAliases") ?: JSONArray(), shop.id)
         val customers = parseCustomers(root.optJSONArray("customers") ?: JSONArray(), shop.id)
         val suppliers = parseSuppliers(root.optJSONArray("suppliers") ?: JSONArray(), shop.id)
         val purchases = parsePurchases(root.optJSONArray("purchases") ?: JSONArray(), shop.id)
@@ -139,6 +141,7 @@ class BackupManager(
             categories.forEach { database.productDao().upsertCategory(it) }
             products.forEach { database.productDao().upsertProduct(it) }
             productBarcodes.forEach { database.productDao().upsertProductBarcode(it) }
+            productAliases.forEach { database.productDao().upsertProductAlias(it) }
             customers.forEach { database.customerDao().upsertCustomer(it) }
             suppliers.forEach { database.productDao().upsertSupplier(it) }
             purchases.forEach { database.productDao().insertPurchase(it) }
@@ -169,6 +172,7 @@ class BackupManager(
         val categories = database.productDao().observeCategories(shopId).first()
         val products = database.productDao().observeAllProductsIncludingInactive(shopId).first()
         val productBarcodes = database.productDao().getAllProductBarcodesOnce(shopId)
+        val productAliases = database.productDao().getAllAliasesOnce(shopId)
         val customers = database.customerDao().observeCustomers(shopId).first()
         val suppliers = database.productDao().observeSuppliers(shopId).first()
         val purchases = database.productDao().observePurchases(shopId).first()
@@ -264,6 +268,18 @@ class BackupManager(
                         put("barcode", pb.barcode)
                         put("isPrimary", pb.isPrimary)
                         put("createdAt", pb.createdAt)
+                    })
+                }
+            })
+            put("productAliases", JSONArray().apply {
+                productAliases.forEach { pa ->
+                    put(JSONObject().apply {
+                        put("id", pa.id)
+                        put("productId", pa.productId)
+                        put("aliasText", pa.aliasText)
+                        put("normalizedAlias", pa.normalizedAlias)
+                        put("languageTag", pa.languageTag)
+                        put("createdAt", pa.createdAt)
                     })
                 }
             })
@@ -539,6 +555,27 @@ class BackupManager(
                     productId = o.getString("productId"),
                     barcode = o.getString("barcode"),
                     isPrimary = o.optBoolean("isPrimary", false),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                )
+            )
+        }
+    }
+
+    private fun parseProductAliases(arr: JSONArray, shopId: String) = buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val aliasText = o.getString("aliasText")
+            add(
+                ProductAliasEntity(
+                    id = o.getString("id"),
+                    shopId = shopId,
+                    productId = o.getString("productId"),
+                    aliasText = aliasText,
+                    normalizedAlias = o.optString(
+                        "normalizedAlias",
+                        com.omdkirana.app.core.catalog.ProductTextNormalizer.normalize(aliasText)
+                    ),
+                    languageTag = o.optString("languageTag", "mixed"),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis())
                 )
             )

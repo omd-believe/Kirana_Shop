@@ -1,5 +1,9 @@
 package com.omdkirana.app.feature.billing
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Discount
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -32,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,11 +48,13 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.omdkirana.app.R
 import com.omdkirana.app.core.common.MoneyUtils
 import com.omdkirana.app.core.common.ProductUnits
@@ -84,7 +93,43 @@ fun BillingScreen(
     var showQuickAddCustomer by remember { mutableStateOf(false) }
     var showClearCartConfirm by remember { mutableStateOf(false) }
     var linkBarcodeTargetCode by remember { mutableStateOf<String?>(null) }
+    var isVoiceListening by remember { mutableStateOf(false) }
+    var voicePartialText by remember { mutableStateOf<String?>(null) }
+    var voiceErrorText by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    val speechHelper = remember(shopId) {
+        AndroidSpeechHelper(
+            context = context,
+            onListeningChanged = { isVoiceListening = it },
+            onPartialResult = { voicePartialText = it },
+            onFinalResult = { finalText ->
+                voicePartialText = null
+                voiceErrorText = null
+                viewModel.processVoiceTranscript(shopId, finalText)
+            },
+            onError = { err ->
+                voicePartialText = null
+                voiceErrorText = err
+            }
+        )
+    }
+
+    DisposableEffect(speechHelper) {
+        onDispose { speechHelper.stopListening() }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            voiceErrorText = null
+            speechHelper.startListening()
+        } else {
+            voiceErrorText = "Microphone permission denied. Use search or barcode scanning."
+        }
+    }
 
     val customers by remember(shopId, showCustomerDialog) {
         if (showCustomerDialog) container.customerRepository.observeCustomers(shopId)
@@ -137,11 +182,120 @@ fun BillingScreen(
                         placeholder = stringResource(R.string.search_products_hint),
                         modifier = Modifier.weight(1f)
                     )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isVoiceListening) MaterialTheme.colorScheme.errorContainer else SoftGreen
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (isVoiceListening) {
+                                    speechHelper.stopListening()
+                                } else {
+                                    val hasPerm = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (hasPerm) {
+                                        voiceErrorText = null
+                                        speechHelper.startListening()
+                                    } else {
+                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isVoiceListening) Icons.Default.Stop else Icons.Default.Mic,
+                                contentDescription = if (isVoiceListening) "Stop listening" else "Voice billing",
+                                tint = if (isVoiceListening) MaterialTheme.colorScheme.error else DeepGreen
+                            )
+                        }
+                    }
                     BarcodeScanButton(onClick = onOpenScanner)
                 }
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+        // Voice listening / draft / fallback banner
+        if (isVoiceListening || voicePartialText != null || voiceErrorText != null || state.voiceStatusMessage != null) {
+            Surface(
+                color = if (voiceErrorText != null) MaterialTheme.colorScheme.errorContainer else SoftGreen,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val bannerText = when {
+                        isVoiceListening -> "Listening… ${voicePartialText.orEmpty()}"
+                        voiceErrorText != null -> voiceErrorText!!
+                        else -> state.voiceStatusMessage.orEmpty()
+                    }
+                    Text(
+                        text = bannerText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (voiceErrorText != null) MaterialTheme.colorScheme.onErrorContainer else DeepGreen,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!isVoiceListening) {
+                        TextButton(onClick = {
+                            voiceErrorText = null
+                            state.voiceUnknownQuery?.let { q -> viewModel.updateSearchQuery(q) }
+                            viewModel.dismissVoicePrompts()
+                        }) {
+                            Text(if (state.voiceUnknownQuery != null) "Search" else stringResource(R.string.ok))
+                        }
+                    }
+                }
+            }
+        }
+
+        state.voicePendingDisambiguation?.let { pending ->
+            AlertDialog(
+                onDismissRequest = viewModel::dismissVoicePrompts,
+                title = { Text("Select Variant") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(pending.reason, style = MaterialTheme.typography.bodySmall)
+                        pending.candidates.forEach { candidate ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { viewModel.resolveVoiceDisambiguation(candidate) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(candidate.name, style = MaterialTheme.typography.titleSmall)
+                                        val meta = listOf(candidate.variantLabel, candidate.unit)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" • ")
+                                        if (meta.isNotBlank()) {
+                                            Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    MoneyText(paise = candidate.sellingPricePaise, style = MaterialTheme.typography.titleSmall, color = DeepGreen)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissVoicePrompts) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            )
+        }
 
         // Scan confirmation banner
         val scanConfirm = state.lastScanConfirmation

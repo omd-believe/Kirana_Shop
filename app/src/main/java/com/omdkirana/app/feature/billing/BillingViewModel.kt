@@ -11,6 +11,10 @@ import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.domain.CartItem
 import com.omdkirana.app.core.domain.CheckoutRequest
 import com.omdkirana.app.core.domain.PaymentAllocation
+import com.omdkirana.app.core.voice.VoiceBillingProcessor
+import com.omdkirana.app.core.voice.VoiceResolution
+import com.omdkirana.app.core.voice.VoiceResolutionIntentType
+import com.omdkirana.app.core.voice.VoiceTranscriptGate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +32,9 @@ data class BillingUiState(
     val lastScanConfirmation: String? = null,
     val scannerPreviewProduct: ProductEntity? = null,
     val scannerPreviewUnknownBarcode: String? = null,
+    val voiceStatusMessage: String? = null,
+    val voicePendingDisambiguation: VoiceResolution.NeedsDisambiguation? = null,
+    val voiceUnknownQuery: String? = null,
     val isCheckingOut: Boolean = false,
     val checkoutError: String? = null
 ) {
@@ -42,6 +49,7 @@ class BillingViewModel(
 ) : ViewModel() {
 
     private val prefs = appContext?.getSharedPreferences("omd_kirana_draft_cart", Context.MODE_PRIVATE)
+    private val voiceGate = VoiceTranscriptGate()
     private val _uiState = MutableStateFlow(loadDraftCart())
     val uiState: StateFlow<BillingUiState> = _uiState.asStateFlow()
 
@@ -233,6 +241,113 @@ class BillingViewModel(
     fun clearCart() {
         _uiState.value = BillingUiState()
         prefs?.edit()?.remove("draft")?.apply()
+    }
+
+    fun processVoiceTranscript(shopId: String, transcript: String) {
+        if (!voiceGate.shouldProcess(transcript)) return
+        viewModelScope.launch {
+            val products = container.inventoryRepository.getAllActiveProductsOnce(shopId)
+            val aliases = container.inventoryRepository.getAllAliasesOnce(shopId)
+            val resolutions = VoiceBillingProcessor.processTranscript(transcript, products, aliases)
+            if (resolutions.isEmpty()) {
+                _uiState.update { it.copy(voiceStatusMessage = "Could not parse items from \"$transcript\".") }
+                return@launch
+            }
+            val messages = mutableListOf<String>()
+            var pendingDisambig: VoiceResolution.NeedsDisambiguation? = null
+            var unknownQuery: String? = null
+
+            for (res in resolutions) {
+                when (res) {
+                    is VoiceResolution.AddToCart -> {
+                        addProductToCart(res.product, res.quantityMillis)
+                        messages.add(res.displayMessage)
+                    }
+                    is VoiceResolution.UpdateCartQuantity -> {
+                        updateItemQuantity(res.product.id, res.quantityMillis)
+                        messages.add(res.displayMessage)
+                    }
+                    is VoiceResolution.RemoveFromCart -> {
+                        removeItem(res.product.id)
+                        messages.add(res.displayMessage)
+                    }
+                    is VoiceResolution.NeedsDisambiguation -> {
+                        if (pendingDisambig == null) pendingDisambig = res
+                    }
+                    is VoiceResolution.UnknownProduct -> {
+                        if (unknownQuery == null) unknownQuery = res.query
+                        messages.add("Not found: ${res.query}")
+                    }
+                    is VoiceResolution.UnitMismatch -> {
+                        messages.add("${res.product.name} is sold in ${res.productUnit}, not ${res.requestedUnit}.")
+                    }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    voiceStatusMessage = messages.joinToString(" • ").ifBlank { null },
+                    voicePendingDisambiguation = pendingDisambig,
+                    voiceUnknownQuery = unknownQuery
+                )
+            }
+        }
+    }
+
+    fun resolveVoiceDisambiguation(product: ProductEntity) {
+        val pending = _uiState.value.voicePendingDisambiguation ?: return
+        val convertedMillis = QuantityUtils.convertToProductUnitMillis(
+            quantityMillis = pending.quantityMillis,
+            fromUnit = pending.requestedUnit,
+            toUnit = product.unit
+        )
+        if (convertedMillis == null) {
+            _uiState.update {
+                it.copy(
+                    voicePendingDisambiguation = null,
+                    voiceStatusMessage = "${product.name} is sold in ${product.unit}, not ${pending.requestedUnit}."
+                )
+            }
+            return
+        }
+        when (pending.intentType) {
+            VoiceResolutionIntentType.ADD -> {
+                addProductToCart(product, convertedMillis)
+                _uiState.update {
+                    it.copy(
+                        voicePendingDisambiguation = null,
+                        voiceStatusMessage = "Added ${QuantityUtils.formatQuantity(convertedMillis, product.unit)} ${product.name}"
+                    )
+                }
+            }
+            VoiceResolutionIntentType.UPDATE_QTY -> {
+                updateItemQuantity(product.id, convertedMillis)
+                _uiState.update {
+                    it.copy(
+                        voicePendingDisambiguation = null,
+                        voiceStatusMessage = "Set ${product.name} → ${QuantityUtils.formatQuantity(convertedMillis, product.unit)}"
+                    )
+                }
+            }
+            VoiceResolutionIntentType.REMOVE -> {
+                removeItem(product.id)
+                _uiState.update {
+                    it.copy(
+                        voicePendingDisambiguation = null,
+                        voiceStatusMessage = "Removed ${product.name}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissVoicePrompts() {
+        _uiState.update {
+            it.copy(
+                voiceStatusMessage = null,
+                voicePendingDisambiguation = null,
+                voiceUnknownQuery = null
+            )
+        }
     }
 
     fun completeCheckout(

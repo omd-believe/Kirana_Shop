@@ -21,6 +21,7 @@ import com.omdkirana.app.core.database.entity.DailyClosingEntity
 import com.omdkirana.app.core.database.entity.DeviceEntity
 import com.omdkirana.app.core.database.entity.ExpenseEntity
 import com.omdkirana.app.core.database.entity.PaymentEntity
+import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductBarcodeEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.database.entity.ProductFamilyEntity
@@ -44,6 +45,7 @@ import com.omdkirana.app.core.database.entity.UserEntity
         ProductFamilyEntity::class,
         ProductEntity::class,
         ProductBarcodeEntity::class,
+        ProductAliasEntity::class,
         CategoryEntity::class,
         CustomerEntity::class,
         SupplierEntity::class,
@@ -61,7 +63,7 @@ import com.omdkirana.app.core.database.entity.UserEntity
         AuditLogEntity::class,
         AppSettingsEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class KiranaDatabase : RoomDatabase() {
@@ -160,13 +162,37 @@ abstract class KiranaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `product_aliases` (
+                        `id` TEXT NOT NULL,
+                        `shopId` TEXT NOT NULL,
+                        `productId` TEXT NOT NULL,
+                        `aliasText` TEXT NOT NULL,
+                        `normalizedAlias` TEXT NOT NULL,
+                        `languageTag` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`productId`) REFERENCES `products`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_product_aliases_shopId` ON `product_aliases` (`shopId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_product_aliases_productId` ON `product_aliases` (`productId`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_product_aliases_shopId_normalizedAlias` ON `product_aliases` (`shopId`, `normalizedAlias`)")
+            }
+        }
+
         /**
          * Explicit migration registry. Never use fallbackToDestructiveMigration in production.
          */
         val MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
-            MIGRATION_3_4
+            MIGRATION_3_4,
+            MIGRATION_4_5
         )
 
         fun getInstance(context: Context): KiranaDatabase {

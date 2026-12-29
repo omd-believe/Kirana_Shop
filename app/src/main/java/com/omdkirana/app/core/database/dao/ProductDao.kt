@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import com.omdkirana.app.core.database.entity.BrandEntity
 import com.omdkirana.app.core.database.entity.CategoryEntity
+import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductBarcodeEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.database.entity.ProductFamilyEntity
@@ -72,6 +73,11 @@ interface ProductDao {
                 SELECT 1 FROM product_barcodes pb 
                 WHERE pb.productId = products.id AND pb.barcode LIKE '%' || :query || '%'
             )
+            OR EXISTS (
+                SELECT 1 FROM product_aliases pa
+                WHERE pa.productId = products.id
+                AND (pa.aliasText LIKE '%' || :query || '%' OR pa.normalizedAlias LIKE '%' || :query || '%')
+            )
         )
         ORDER BY name ASC
         LIMIT :limit
@@ -121,6 +127,28 @@ interface ProductDao {
 
     @Query("DELETE FROM product_barcodes WHERE id = :barcodeId AND isPrimary = 0")
     suspend fun deleteNonPrimaryBarcode(barcodeId: String)
+
+    // Product Aliases (Hindi/Marathi/English/Mixed-language search & voice matching)
+    @Query("SELECT * FROM product_aliases WHERE productId = :productId ORDER BY createdAt ASC")
+    fun observeAliasesForProduct(productId: String): Flow<List<ProductAliasEntity>>
+
+    @Query("SELECT * FROM product_aliases WHERE shopId = :shopId ORDER BY createdAt ASC")
+    fun observeAllAliases(shopId: String): Flow<List<ProductAliasEntity>>
+
+    @Query("SELECT * FROM product_aliases WHERE shopId = :shopId")
+    suspend fun getAllAliasesOnce(shopId: String): List<ProductAliasEntity>
+
+    @Query("SELECT * FROM product_aliases WHERE shopId = :shopId AND normalizedAlias = :normalizedAlias LIMIT 1")
+    suspend fun findAliasByNormalized(shopId: String, normalizedAlias: String): ProductAliasEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertProductAlias(alias: ProductAliasEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProductAlias(alias: ProductAliasEntity)
+
+    @Query("DELETE FROM product_aliases WHERE id = :aliasId")
+    suspend fun deleteProductAlias(aliasId: String)
 
     @Query("UPDATE products SET isActive = :active, updatedAt = :now WHERE id = :productId")
     suspend fun setProductActive(productId: String, active: Boolean, now: Long = System.currentTimeMillis())
