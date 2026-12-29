@@ -45,6 +45,7 @@ sealed class VoiceResolution {
         val spokenPriceMode: SpokenPriceMode = SpokenPriceMode.NONE,
         val intentType: VoiceResolutionIntentType,
         val candidates: List<ProductEntity>,
+        val masterCandidates: List<MasterCatalogEntity> = emptyList(),
         val reason: String
     ) : VoiceResolution()
 
@@ -297,48 +298,68 @@ object VoiceBillingProcessor {
                                 )
                             }
                             is MasterCatalogMatchResult.AmbiguousVariants -> {
-                                val topMc = masterMatch.candidates.first()
-                                val convertedMillis = QuantityUtils.convertToProductUnitMillis(
+                                return VoiceResolution.NeedsDisambiguation(
+                                    query = query,
                                     quantityMillis = quantityMillis,
-                                    fromUnit = requestedUnit,
-                                    toUnit = topMc.defaultUnit
-                                ) ?: quantityMillis
-                                val unitPrice = when {
-                                    spokenPricePaise != null && spokenPricePaise > 0L -> {
-                                        if (spokenPriceMode == SpokenPriceMode.PER_UNIT || convertedMillis == QuantityUtils.ONE_UNIT_MILLIS) spokenPricePaise
-                                        else (spokenPricePaise * 1000L) / convertedMillis.coerceAtLeast(1L)
-                                    }
-                                    else -> topMc.defaultPricePaise
-                                }
-                                val qtyLabel = QuantityUtils.formatQuantity(convertedMillis, topMc.defaultUnit)
-                                return VoiceResolution.MasterCatalogItem(
-                                    item = topMc,
-                                    quantityMillis = convertedMillis,
-                                    unit = topMc.defaultUnit,
-                                    unitPricePaise = unitPrice,
-                                    displayMessage = "Added $qtyLabel ${topMc.canonicalName}"
+                                    requestedUnit = requestedUnit,
+                                    spokenPricePaise = spokenPricePaise,
+                                    spokenPriceMode = spokenPriceMode,
+                                    intentType = intentType,
+                                    candidates = emptyList(),
+                                    masterCandidates = masterMatch.candidates,
+                                    reason = "Which $query item?"
                                 )
                             }
-                            is MasterCatalogMatchResult.NotFound -> Unit
+                            is MasterCatalogMatchResult.NotFound -> {
+                                // Prefix/suffix junk stripping: try sub-phrases when STT prepends/appends noise
+                                val subWords = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                                if (subWords.size >= 2) {
+                                    for (dropStart in 1 until subWords.size) {
+                                        val subQuery = subWords.drop(dropStart).joinToString(" ")
+                                        val subStock = ProductMatcher.match(subQuery, products, aliases, voiceCorrections)
+                                        if (subStock is ProductMatchResult.ExactSingle) {
+                                            val p = subStock.product
+                                            val conv = QuantityUtils.convertToProductUnitMillis(quantityMillis, requestedUnit, p.unit) ?: quantityMillis
+                                            val qtyLbl = QuantityUtils.formatQuantity(conv, p.unit)
+                                            return VoiceResolution.AddToCart(p, conv, null, "Added $qtyLbl ${p.name}")
+                                        }
+                                        val subMaster = ProductMatcher.matchMasterCatalog(subQuery, masterCatalog)
+                                        if (subMaster is MasterCatalogMatchResult.ExactSingle) {
+                                            val mc = subMaster.item
+                                            val conv = QuantityUtils.convertToProductUnitMillis(quantityMillis, requestedUnit, mc.defaultUnit) ?: quantityMillis
+                                            val qtyLbl = QuantityUtils.formatQuantity(conv, mc.defaultUnit)
+                                            return VoiceResolution.MasterCatalogItem(mc, conv, mc.defaultUnit, mc.defaultPricePaise, "Added $qtyLbl ${mc.canonicalName}")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    val unit = requestedUnit?.takeIf { it.isNotBlank() } ?: ProductUnits.PCS
-                    val unitPrice = when {
-                        spokenPricePaise == null || spokenPricePaise <= 0L -> 0L
-                        spokenPriceMode == SpokenPriceMode.PER_UNIT || quantityMillis == QuantityUtils.ONE_UNIT_MILLIS -> spokenPricePaise
-                        else -> (spokenPricePaise * 1000L) / quantityMillis.coerceAtLeast(1L)
+                    // Only create a walk-in custom item when user explicitly spoke a price (> ₹0).
+                    // Never insert ₹0 STT noise cards into cartItems!
+                    if (spokenPricePaise != null && spokenPricePaise > 0L) {
+                        val unit = requestedUnit?.takeIf { it.isNotBlank() } ?: ProductUnits.PCS
+                        val unitPrice = when {
+                            spokenPriceMode == SpokenPriceMode.PER_UNIT || quantityMillis == QuantityUtils.ONE_UNIT_MILLIS -> spokenPricePaise
+                            else -> (spokenPricePaise * 1000L) / quantityMillis.coerceAtLeast(1L)
+                        }
+                        val displayName = query.trim().replaceFirstChar { it.uppercase() }
+                        val qtyLabel = QuantityUtils.formatQuantity(quantityMillis, unit)
+                        VoiceResolution.WalkInCustomItem(
+                            name = displayName,
+                            quantityMillis = quantityMillis,
+                            unit = unit,
+                            unitPricePaise = unitPrice,
+                            displayMessage = "Added walk-in $qtyLabel $displayName"
+                        )
+                    } else {
+                        VoiceResolution.UnknownProduct(
+                            query = query,
+                            quantityMillis = quantityMillis,
+                            requestedUnit = requestedUnit
+                        )
                     }
-                    val displayName = query.trim().replaceFirstChar { it.uppercase() }
-                    val qtyLabel = QuantityUtils.formatQuantity(quantityMillis, unit)
-                    VoiceResolution.WalkInCustomItem(
-                        name = displayName,
-                        quantityMillis = quantityMillis,
-                        unit = unit,
-                        unitPricePaise = unitPrice,
-                        displayMessage = if (unitPrice > 0L) "Added walk-in $qtyLabel $displayName"
-                        else "Added $qtyLabel $displayName (Tap ₹)"
-                    )
                 } else {
                     VoiceResolution.UnknownProduct(
                         query = query,

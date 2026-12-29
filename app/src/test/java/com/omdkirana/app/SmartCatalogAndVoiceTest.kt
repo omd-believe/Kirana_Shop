@@ -179,8 +179,7 @@ class SmartCatalogAndVoiceTest {
     fun unknownProductAndRepeatedSpeechCallbackGate() {
         val unknown = VoiceBillingProcessor.processTranscript("Ek dragon fruit jam", catalog, aliases)
         assertEquals(1, unknown.size)
-        assertTrue(unknown[0] is VoiceResolution.WalkInCustomItem)
-        assertEquals(0L, (unknown[0] as VoiceResolution.WalkInCustomItem).unitPricePaise)
+        assertTrue(unknown[0] is VoiceResolution.UnknownProduct)
 
         val gate = VoiceTranscriptGate(debounceWindowMs = 1500L)
         assertTrue(gate.shouldProcess("Ek Maggi", nowMs = 1000L))

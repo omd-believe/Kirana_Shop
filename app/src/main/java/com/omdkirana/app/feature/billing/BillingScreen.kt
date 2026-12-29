@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -414,6 +415,15 @@ fun BillingScreen(
                                         Icon(Icons.Default.Edit, contentDescription = "Edit transcript", tint = DeepGreen)
                                     }
                                 }
+                                if (state.voiceUnknownQuery != null) {
+                                    TextButton(onClick = {
+                                        voiceErrorText = null
+                                        viewModel.dismissVoicePrompts()
+                                        startVoiceCapture()
+                                    }) {
+                                        Text("Retry")
+                                    }
+                                }
                                 TextButton(onClick = {
                                     voiceErrorText = null
                                     state.voiceUnknownQuery?.let { q -> viewModel.updateSearchQuery(q) }
@@ -457,48 +467,77 @@ fun BillingScreen(
             )
         }
 
+        // 1-Tap Horizontal Picker Strip for Brand / Variant Disambiguation (non-blocking)
         state.voicePendingDisambiguation?.let { pending ->
-            AlertDialog(
-                onDismissRequest = viewModel::dismissVoicePrompts,
-                title = { Text("Select Variant") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(pending.reason, style = MaterialTheme.typography.bodySmall)
-                        pending.candidates.forEach { candidate ->
+            Surface(
+                color = AmberAccent.copy(alpha = 0.16f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Which ${pending.query} item?",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = DeepGreen,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TextButton(onClick = viewModel::dismissVoicePrompts) {
+                            Text("Skip ×", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(pending.candidates, key = { "p_${it.id}" }) { candidate ->
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, PrimaryGreen),
                                 modifier = Modifier
-                                    .fillMaxWidth()
                                     .clickable { viewModel.resolveVoiceDisambiguation(shopId, candidate) }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(candidate.name, style = MaterialTheme.typography.titleSmall)
-                                        val meta = listOf(candidate.variantLabel, candidate.unit)
-                                            .filter { it.isNotBlank() }
-                                            .joinToString(" • ")
-                                        if (meta.isNotBlank()) {
-                                            Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                    MoneyText(paise = candidate.sellingPricePaise, style = MaterialTheme.typography.titleSmall, color = DeepGreen)
+                                    Text(candidate.name, style = MaterialTheme.typography.labelLarge)
+                                    MoneyText(
+                                        paise = candidate.sellingPricePaise,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = DeepGreen
+                                    )
+                                }
+                            }
+                        }
+                        items(pending.masterCandidates, key = { "mc_${it.id}" }) { mc ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, PrimaryGreen),
+                                modifier = Modifier
+                                    .clickable { viewModel.resolveMasterDisambiguation(mc) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(mc.canonicalName, style = MaterialTheme.typography.labelLarge)
+                                    MoneyText(
+                                        paise = mc.defaultPricePaise,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = DeepGreen
+                                    )
                                 }
                             }
                         }
                     }
-                },
-                confirmButton = {},
-                dismissButton = {
-                    TextButton(onClick = viewModel::dismissVoicePrompts) {
-                        Text(stringResource(R.string.cancel))
-                    }
                 }
-            )
+            }
         }
 
         // Ambiguous spoken price dialog (per-unit vs total)

@@ -85,11 +85,12 @@ object VoiceIntentParser {
     )
 
     private val numberWordsMillis = mapOf(
-        "ek" to 1000L, "एक" to 1000L, "one" to 1000L, "a" to 1000L, "won" to 1000L, "van" to 1000L,
-        "do" to 2000L, "don" to 2000L, "dono" to 2000L, "दो" to 2000L, "दोन" to 2000L, "two" to 2000L,
+        "ek" to 1000L, "एक" to 1000L, "one" to 1000L, "a" to 1000L, "won" to 1000L, "van" to 1000L, "वन" to 1000L,
+        "do" to 2000L, "don" to 2000L, "dono" to 2000L, "दो" to 2000L, "दोनों" to 2000L, "दोन" to 2000L, "two" to 2000L,
         "tune" to 2000L, "too" to 2000L, "tu" to 2000L,
-        "teen" to 3000L, "tin" to 3000L, "तीन" to 3000L, "three" to 3000L, "tree" to 3000L,
-        "char" to 4000L, "chaar" to 4000L, "चार" to 4000L, "four" to 4000L,
+        "डॉन'टी" to 2000L, "डॉन" to 2000L, "डोण" to 2000L,
+        "teen" to 3000L, "tin" to 3000L, "तीन" to 3000L, "three" to 3000L, "tree" to 3000L, "ट्री" to 3000L,
+        "char" to 4000L, "chaar" to 4000L, "चार" to 4000L, "four" to 4000L, "फोर" to 4000L,
         "paach" to 5000L, "paanch" to 5000L, "pach" to 5000L, "पाच" to 5000L, "पाँच" to 5000L, "five" to 5000L,
         "chhah" to 6000L, "saha" to 6000L, "सहा" to 6000L, "छह" to 6000L, "six" to 6000L,
         "saat" to 7000L, "sat" to 7000L, "सात" to 7000L, "seven" to 7000L,
@@ -138,7 +139,7 @@ object VoiceIntentParser {
     }
 
     private fun parseChunk(chunk: String): List<VoiceIntent> {
-        val lower = chunk.trim().lowercase().replace("-", " ").replace(",", " ")
+        val lower = chunk.trim().lowercase().replace("’", "'").replace("-", " ").replace(",", " ")
         val tokens = lower.replace(Regex("[.?!]+$"), "").split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return listOf(VoiceIntent.Unknown(chunk))
 
@@ -243,10 +244,11 @@ object VoiceIntentParser {
 
             val qtyVal = parseAnyNumberMillis(tok)
             if (qtyVal != null) {
-                // If qty appeared BEFORE product (e.g. "ek parle g 10") and no unit follows this number,
-                // treat bare trailing number as a pack-size suffix of the product name!
+                // If qty appeared BEFORE product (e.g. "ek parle g 10") and a bare DIGIT follows with no unit,
+                // treat it as a pack-size suffix of the product name (never swallow word numbers like "एक"/"do").
+                val isDigitPackSize = tok.all { it.isDigit() }
                 val nextIsUnit = nextTok != null && isKnownUnitToken(nextTok)
-                if (current.productTokens.isNotEmpty() && current.qtyMillis != null && current.qtyAppearedBeforeProduct && !nextIsUnit) {
+                if (isDigitPackSize && current.productTokens.isNotEmpty() && current.qtyMillis != null && current.qtyAppearedBeforeProduct && !nextIsUnit) {
                     current.productTokens.add(tok)
                     i++
                     continue
@@ -404,7 +406,7 @@ object VoiceIntentParser {
             else -> SpokenPriceMode.AMBIGUOUS
         }
 
-        if (extractedPricePaise != null && extractedQtyMillis == null && !isRemove) {
+        if (extractedPricePaise != null && extractedQtyMillis == null && !isRemove && (isUpdate || extractedUnit != null)) {
             return VoiceIntent.UpdatePrice(
                 productQuery = productQuery,
                 pricePaise = extractedPricePaise,

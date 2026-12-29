@@ -9,6 +9,7 @@ import com.omdkirana.app.core.common.QuantityUtils
 import com.omdkirana.app.core.data.AppContainer
 import com.omdkirana.app.core.database.entity.CustomerEntity
 import com.omdkirana.app.core.database.entity.HeldBillEntity
+import com.omdkirana.app.core.database.entity.MasterCatalogEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.domain.CartItem
 import com.omdkirana.app.core.domain.CheckoutRequest
@@ -600,6 +601,29 @@ class BillingViewModel(
                     )
                 }
             }
+        }
+    }
+
+    fun resolveMasterDisambiguation(item: MasterCatalogEntity) {
+        val pending = _uiState.value.voicePendingDisambiguation ?: return
+        val convertedMillis = QuantityUtils.convertToProductUnitMillis(
+            quantityMillis = pending.quantityMillis,
+            fromUnit = pending.requestedUnit,
+            toUnit = item.defaultUnit
+        ) ?: pending.quantityMillis
+        val unitPrice = pending.spokenPricePaise?.takeIf { it > 0L } ?: item.defaultPricePaise
+        addWalkInCustomItem(
+            name = item.canonicalName,
+            unit = item.defaultUnit,
+            unitPricePaise = unitPrice,
+            quantityMillis = convertedMillis,
+            masterCatalogId = item.id
+        )
+        _uiState.update {
+            it.copy(
+                voicePendingDisambiguation = null,
+                voiceStatusMessage = "Added ${QuantityUtils.formatQuantity(convertedMillis, item.defaultUnit)} ${item.canonicalName}"
+            )
         }
     }
 

@@ -119,4 +119,66 @@ class MasterCatalogVoiceTest {
         assertTrue(maggi.item.canonicalName.contains("Maggi", ignoreCase = true))
         assertEquals(1000L, maggi.quantityMillis)
     }
+
+    @Test
+    fun devanagariSttNoiseAndBrandOnlyDisambiguationNeverCreateZeroRupeeCards() {
+        val master = loadSeedCatalog()
+        val res = VoiceBillingProcessor.processTranscript(
+            transcript = "डॉन'टी पारले-जी एक ओरियो एक पतंजलि",
+            products = emptyList(),
+            aliases = emptyList(),
+            masterCatalog = master
+        )
+        assertEquals(3, res.size)
+
+        // 1. "डॉन'टी पारले-जी" -> Parle-G qty = 2, clean canonical name
+        assertTrue(res[0] is VoiceResolution.MasterCatalogItem)
+        val parle = res[0] as VoiceResolution.MasterCatalogItem
+        assertFalse(parle.item.canonicalName.contains("डॉन"))
+        assertTrue(parle.item.canonicalName.contains("Parle-G", ignoreCase = true))
+        assertEquals(2000L, parle.quantityMillis)
+
+        // 2. "एक ओरियो" -> Cadbury Oreo qty = 1
+        assertTrue(res[1] is VoiceResolution.MasterCatalogItem)
+        val oreo = res[1] as VoiceResolution.MasterCatalogItem
+        assertTrue(oreo.item.canonicalName.contains("Oreo", ignoreCase = true))
+        assertEquals(1000L, oreo.quantityMillis)
+
+        // 3. "एक पतंजलि" -> VoiceAmbiguousPrompt (NeedsDisambiguation), NOT a ₹0 walk-in item!
+        assertTrue(res[2] is VoiceResolution.NeedsDisambiguation)
+        val patanjaliPrompt = res[2] as VoiceResolution.NeedsDisambiguation
+        assertTrue(patanjaliPrompt.masterCandidates.size >= 3)
+
+        // Completely unknown noise without spoken price does NOT add a ₹0 walk-in card
+        val junk = VoiceBillingProcessor.processTranscript(
+            transcript = "फलाना ढिमका",
+            products = emptyList(),
+            aliases = emptyList(),
+            masterCatalog = master
+        )
+        assertEquals(1, junk.size)
+        assertTrue(junk[0] is VoiceResolution.UnknownProduct)
+
+        // Explicit spoken price for a master-catalog item ("धनिया 20 रुपये") uses spoken ₹20
+        val dhaniya = VoiceBillingProcessor.processTranscript(
+            transcript = "धनिया 20 रुपये",
+            products = emptyList(),
+            aliases = emptyList(),
+            masterCatalog = master
+        )
+        assertEquals(1, dhaniya.size)
+        assertTrue(dhaniya[0] is VoiceResolution.MasterCatalogItem)
+        assertEquals(2000L, (dhaniya[0] as VoiceResolution.MasterCatalogItem).unitPricePaise)
+
+        // Explicit spoken price for a truly unlisted item ("कढीपत्ता 20 रुपये") works as WalkInCustomItem
+        val walkIn = VoiceBillingProcessor.processTranscript(
+            transcript = "कढीपत्ता 20 रुपये",
+            products = emptyList(),
+            aliases = emptyList(),
+            masterCatalog = master
+        )
+        assertEquals(1, walkIn.size)
+        assertTrue(walkIn[0] is VoiceResolution.WalkInCustomItem)
+        assertEquals(2000L, (walkIn[0] as VoiceResolution.WalkInCustomItem).unitPricePaise)
+    }
 }

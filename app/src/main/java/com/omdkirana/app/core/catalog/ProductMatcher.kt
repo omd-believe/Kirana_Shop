@@ -90,6 +90,18 @@ object ProductMatcher {
             )
         }
 
+        // 2b. Brand-only query check (e.g. "पतंजलि", "अमूल", "पारले") -> always prompt picker
+        val brandMatches = activeProducts.filter {
+            it.brandName.isNotBlank() && ProductTextNormalizer.normalize(it.brandName) == normalizedQuery
+        }
+        if (brandMatches.size > 1) {
+            return ProductMatchResult.AmbiguousVariants(
+                query = cleanQuery,
+                candidates = brandMatches.take(5),
+                reason = "Which $cleanQuery item?"
+            )
+        }
+
         // 3. Score each active product across name, brand, family, variantLabel, aliases & fuzzy similarity
         val aliasesByProduct = aliases.groupBy { it.productId }
         val queryTokens = normalizedQuery.split(' ').filter { it.isNotEmpty() }.toSet()
@@ -305,6 +317,15 @@ object ProductMatcher {
         }
 
         val queryTokens = normalizedQuery.split(' ').filter { it.isNotEmpty() }.toSet()
+
+        // Brand-only check in Master Catalogue (e.g. "पतंजलि", "अमूल", "पारले")
+        val masterBrandMatches = masterCatalog.filter {
+            it.brandName.isNotBlank() && ProductTextNormalizer.normalize(it.brandName) == normalizedQuery
+        }
+        if (masterBrandMatches.size > 1) {
+            return MasterCatalogMatchResult.AmbiguousVariants(cleanQuery, masterBrandMatches.take(5))
+        }
+
         data class ScoredMaster(val item: MasterCatalogEntity, val score: Double, val matchedBy: String)
 
         val scored = masterCatalog.mapNotNull { item ->

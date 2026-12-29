@@ -246,8 +246,7 @@ class VoiceBillingAdvancedTest {
 
         val noPrice = VoiceBillingProcessor.processTranscript("ek dhaniya", catalog, emptyList())
         assertEquals(1, noPrice.size)
-        assertTrue(noPrice[0] is VoiceResolution.WalkInCustomItem)
-        assertEquals(0L, (noPrice[0] as VoiceResolution.WalkInCustomItem).unitPricePaise)
+        assertTrue(noPrice[0] is VoiceResolution.UnknownProduct)
     }
 
     @Test
@@ -308,7 +307,7 @@ class VoiceBillingAdvancedTest {
         assertEquals(parle10.id, (ProductMatcher.match("parli ji", listOf(parle10)) as ProductMatchResult.ExactSingle).product.id)
         assertEquals(mith.id, (ProductMatcher.match("meeth", localCat) as ProductMatchResult.ExactSingle).product.id)
 
-        // 7. Unlisted item added cleanly alongside matched item
+        // 7. Unlisted item without price returns UnknownProduct without blocking matched item
         val mixed = VoiceBillingProcessor.processTranscript(
             "don kilo sakhar ani ek dhaniya",
             localCat,
@@ -316,7 +315,6 @@ class VoiceBillingAdvancedTest {
         )
         assertEquals(2, mixed.size)
         assertTrue(mixed[0] is VoiceResolution.AddToCart)
-        assertTrue(mixed[1] is VoiceResolution.WalkInCustomItem)
-        assertEquals(0L, (mixed[1] as VoiceResolution.WalkInCustomItem).unitPricePaise)
+        assertTrue(mixed[1] is VoiceResolution.UnknownProduct)
     }
 }
