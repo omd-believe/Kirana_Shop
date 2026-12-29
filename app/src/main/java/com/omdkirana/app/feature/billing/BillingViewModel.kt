@@ -432,7 +432,10 @@ class BillingViewModel(
     }
 
     fun clearCart() {
-        appCtx?.let { GeminiSpeechEngine.clearAudioCache(it) }
+        appCtx?.let {
+            GeminiSpeechEngine.clearAudioCache(it)
+            com.omdkirana.app.core.voice.AudioRecorderHelper.clearDrafts(it)
+        }
         undoSnapshot = null
         _uiState.value = BillingUiState()
         prefs?.edit()?.remove("draft")?.apply()

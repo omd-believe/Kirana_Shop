@@ -68,6 +68,7 @@ import com.omdkirana.app.core.common.ProductUnits
 import com.omdkirana.app.core.common.QuantityUtils
 import com.omdkirana.app.core.data.AppContainer
 import com.omdkirana.app.core.domain.CartItem
+import com.omdkirana.app.core.voice.AudioRecorderHelper
 import com.omdkirana.app.core.voice.SpeechEngineResult
 import com.omdkirana.app.core.voice.SpeechEngineState
 import com.omdkirana.app.core.ui.components.BarcodeScanButton
@@ -114,10 +115,6 @@ fun BillingScreen(
     var showEditTranscriptDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-
-    val allCatalogHints by remember(shopId) {
-        container.inventoryRepository.observeAllProducts(shopId)
-    }.collectAsState(initial = emptyList())
 
     val heldBills by remember(shopId) {
         container.salesRepository.observeHeldBills(shopId)
@@ -179,28 +176,33 @@ fun BillingScreen(
         }
     }
 
+    val audioRecorder = remember(shopId) { AudioRecorderHelper(context) }
+
     val speechEngine = remember(shopId) {
-        GeminiSpeechEngine(
-            context = context,
-            scope = scope,
-            fallbackEngine = androidFallbackEngine,
-            catalogHintsProvider = { allCatalogHints.map { it.name } },
-            onAudioClipSaved = { lastAudioClipFile = it }
-        )
+        // ₹0-cost offline-first Android SpeechRecognizer (with Error 13 fallback)
+        androidFallbackEngine
     }
 
-    DisposableEffect(speechEngine) {
-        onDispose { speechEngine.release() }
+    DisposableEffect(speechEngine, audioRecorder) {
+        onDispose {
+            speechEngine.release()
+            audioRecorder.release()
+        }
     }
 
     val startVoiceCapture: () -> Unit = {
+        lastAudioClipFile = audioRecorder.startRecording()
         speechEngine.startListening(
             languageTag = speechLangTag,
             onState = { st ->
                 speechEngineState = st
                 isVoiceListening = st == SpeechEngineState.LISTENING
+                if (st != SpeechEngineState.LISTENING) {
+                    lastAudioClipFile = audioRecorder.stopRecording()
+                }
             },
             onResult = { res ->
+                lastAudioClipFile = audioRecorder.stopRecording()
                 when (res) {
                     is SpeechEngineResult.Partial -> voicePartialText = res.transcript
                     is SpeechEngineResult.Final -> {
@@ -401,7 +403,7 @@ fun BillingScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 lastAudioClipFile?.takeIf { it.exists() }?.let { clip ->
                                     IconButton(
-                                        onClick = { GeminiSpeechEngine.replayAudioFile(clip) { voiceErrorText = it } },
+                                        onClick = { AudioRecorderHelper.replay(clip) { voiceErrorText = it } },
                                         modifier = Modifier.size(36.dp)
                                     ) {
                                         Icon(Icons.Default.PlayArrow, contentDescription = "Replay last audio", tint = DeepGreen)

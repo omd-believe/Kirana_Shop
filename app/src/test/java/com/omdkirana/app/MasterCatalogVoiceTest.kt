@@ -1,6 +1,8 @@
 package com.omdkirana.app
 
+import com.omdkirana.app.core.catalog.MasterCatalogMatchResult
 import com.omdkirana.app.core.catalog.MasterCatalogSeeder
+import com.omdkirana.app.core.catalog.ProductMatcher
 import com.omdkirana.app.core.common.MoneyUtils
 import com.omdkirana.app.core.database.entity.MasterCatalogEntity
 import com.omdkirana.app.core.voice.VoiceBillingProcessor
@@ -170,15 +172,44 @@ class MasterCatalogVoiceTest {
         assertTrue(dhaniya[0] is VoiceResolution.MasterCatalogItem)
         assertEquals(2000L, (dhaniya[0] as VoiceResolution.MasterCatalogItem).unitPricePaise)
 
-        // Explicit spoken price for a truly unlisted item ("कढीपत्ता 20 रुपये") works as WalkInCustomItem
+        // Explicit spoken price for a truly unlisted item ("तुलसी अर्क 20 रुपये") works as WalkInCustomItem
         val walkIn = VoiceBillingProcessor.processTranscript(
-            transcript = "कढीपत्ता 20 रुपये",
+            transcript = "तुलसी अर्क 20 रुपये",
             products = emptyList(),
             aliases = emptyList(),
             masterCatalog = master
         )
         assertEquals(1, walkIn.size)
-        assertTrue(walkIn[0] is VoiceResolution.WalkInCustomItem)
+        assertTrue("Expected WalkInCustomItem but got ${walkIn[0]}", walkIn[0] is VoiceResolution.WalkInCustomItem)
         assertEquals(2000L, (walkIn[0] as VoiceResolution.WalkInCustomItem).unitPricePaise)
+    }
+
+    @Test
+    fun vidarbhaPhoneticSkeletonMatchesMaidaShengdanaAndSakhar() {
+        val master = loadSeedCatalog()
+
+        // Shared consonant phonetic skeleton across Devanagari and Latin spellings
+        assertEquals("md", ProductMatcher.phoneticSkeleton("मैदा"))
+        assertEquals("md", ProductMatcher.phoneticSkeleton("मेदा"))
+        assertEquals("md", ProductMatcher.phoneticSkeleton("maida"))
+        assertEquals("md", ProductMatcher.phoneticSkeleton("meda"))
+        assertEquals("md", ProductMatcher.phoneticSkeleton("mayda"))
+        assertEquals("skr", ProductMatcher.phoneticSkeleton("साखर"))
+        assertEquals("skr", ProductMatcher.phoneticSkeleton("sakkar"))
+
+        // End-to-end Master Catalogue resolution for Vidarbha terms
+        for (maidaTerm in listOf("मेदा", "meda", "mayda")) {
+            val m = ProductMatcher.matchMasterCatalog(maidaTerm, master)
+            assertTrue("Expected ExactSingle for $maidaTerm", m is MasterCatalogMatchResult.ExactSingle)
+            assertEquals("mc_maida_kg", (m as MasterCatalogMatchResult.ExactSingle).item.id)
+        }
+
+        val peanut = ProductMatcher.matchMasterCatalog("फल्लीदाणा", master)
+        assertTrue(peanut is MasterCatalogMatchResult.ExactSingle)
+        assertEquals("mc_shengdana_kg", (peanut as MasterCatalogMatchResult.ExactSingle).item.id)
+
+        val sugar = ProductMatcher.matchMasterCatalog("sakkar", master)
+        assertTrue(sugar is MasterCatalogMatchResult.ExactSingle)
+        assertEquals("mc_sugar_kg", (sugar as MasterCatalogMatchResult.ExactSingle).item.id)
     }
 }

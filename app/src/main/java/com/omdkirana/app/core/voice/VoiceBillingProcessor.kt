@@ -317,14 +317,14 @@ object VoiceBillingProcessor {
                                     for (dropStart in 1 until subWords.size) {
                                         val subQuery = subWords.drop(dropStart).joinToString(" ")
                                         val subStock = ProductMatcher.match(subQuery, products, aliases, voiceCorrections)
-                                        if (subStock is ProductMatchResult.ExactSingle) {
+                                        if (subStock is ProductMatchResult.ExactSingle && subStock.score >= 0.85 && subStock.matchedBy != "phonetic") {
                                             val p = subStock.product
                                             val conv = QuantityUtils.convertToProductUnitMillis(quantityMillis, requestedUnit, p.unit) ?: quantityMillis
                                             val qtyLbl = QuantityUtils.formatQuantity(conv, p.unit)
                                             return VoiceResolution.AddToCart(p, conv, null, "Added $qtyLbl ${p.name}")
                                         }
                                         val subMaster = ProductMatcher.matchMasterCatalog(subQuery, masterCatalog)
-                                        if (subMaster is MasterCatalogMatchResult.ExactSingle) {
+                                        if (subMaster is MasterCatalogMatchResult.ExactSingle && subMaster.score >= 0.85 && subMaster.matchedBy != "master_phonetic") {
                                             val mc = subMaster.item
                                             val conv = QuantityUtils.convertToProductUnitMillis(quantityMillis, requestedUnit, mc.defaultUnit) ?: quantityMillis
                                             val qtyLbl = QuantityUtils.formatQuantity(conv, mc.defaultUnit)

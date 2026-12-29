@@ -122,6 +122,15 @@ object ProductMatcher {
                 return@mapNotNull Scored(product, 0.97, "exact_name")
             }
 
+            val qSkel = phoneticSkeleton(cleanQuery)
+            if (qSkel.length >= 2) {
+                val pSkel = phoneticSkeleton(product.name)
+                val aliasSkelMatch = productAliases.any { phoneticSkeleton(it.aliasText) == qSkel }
+                if (pSkel == qSkel || aliasSkelMatch) {
+                    return@mapNotNull Scored(product, 0.91, "phonetic_skeleton")
+                }
+            }
+
             if (normFamily.isNotEmpty() && normFamily == normalizedQuery) {
                 return@mapNotNull Scored(product, 0.88, "family")
             }
@@ -193,6 +202,60 @@ object ProductMatcher {
         }
 
         return ProductMatchResult.ExactSingle(top.product, top.score, top.matchedBy)
+    }
+
+    /**
+     * Devanagari + Latin consonant phonetic skeleton converter.
+     * Maps sound-alikes like maida/meda/mayda/मैदा/मेदा/मायदा -> "md"
+     * and sakhar/sakkar/saakhar/साखर/सखर -> "skr".
+     */
+    fun phoneticSkeleton(raw: String): String {
+        if (raw.isBlank()) return ""
+        val sb = StringBuilder()
+        for (ch in raw.lowercase()) {
+            val mapped = when (ch) {
+                'क', 'ख' -> 'k'
+                'ग', 'घ' -> 'g'
+                'च', 'छ' -> 'c'
+                'ज', 'झ' -> 'j'
+                'ट', 'ठ', 'त', 'थ' -> 't'
+                'ड', 'ढ', 'द', 'ध' -> 'd'
+                'ण', 'न' -> 'n'
+                'प' -> 'p'
+                'फ' -> 'f'
+                'ब', 'भ' -> 'b'
+                'म' -> 'm'
+                'य' -> null // glide often dropped between vowels ("mayda" vs "meda")
+                'र' -> 'r'
+                'ल', 'ळ' -> 'l'
+                'व' -> 'v'
+                'श', 'ष', 'स' -> 's'
+                'ह' -> 'h'
+                in 'a'..'z', in '0'..'9' -> ch
+                else -> null
+            }
+            if (mapped != null) sb.append(mapped)
+        }
+        var s = sb.toString()
+            .replace("ph", "f")
+            .replace("sh", "s")
+            .replace("kh", "k")
+            .replace("gh", "g")
+            .replace("bh", "b")
+            .replace("dh", "d")
+            .replace("th", "t")
+            .replace("ch", "c")
+            .replace("w", "v")
+            .replace("y", "")
+            .replace(Regex("[aeiou]"), "")
+        // Collapse repeated consecutive consonants (e.g. "sakkar" -> "skr")
+        val collapsed = StringBuilder()
+        for (c in s) {
+            if (collapsed.isEmpty() || collapsed.last() != c) {
+                collapsed.append(c)
+            }
+        }
+        return collapsed.toString()
     }
 
     /**
@@ -339,6 +402,18 @@ object ProductMatcher {
 
             if (normName == normalizedQuery) return@mapNotNull ScoredMaster(item, 0.99, "master_name")
             if (aliases.any { it == normalizedQuery }) return@mapNotNull ScoredMaster(item, 0.98, "master_alias")
+
+            val qSkel = phoneticSkeleton(cleanQuery)
+            if (qSkel.length >= 2) {
+                val mSkel = phoneticSkeleton(item.canonicalName)
+                val aliasSkelMatch = item.aliasesCsv.split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .any { phoneticSkeleton(it) == qSkel }
+                if (mSkel == qSkel || aliasSkelMatch) {
+                    return@mapNotNull ScoredMaster(item, 0.91, "master_phonetic")
+                }
+            }
 
             val candidateTokens = buildSet {
                 addAll(normFull.split(' ').filter { it.isNotEmpty() })
