@@ -7,12 +7,14 @@ import androidx.room.Query
 import androidx.room.Transaction
 import com.omdkirana.app.core.database.entity.BrandEntity
 import com.omdkirana.app.core.database.entity.CategoryEntity
+import com.omdkirana.app.core.database.entity.MasterCatalogEntity
 import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductBarcodeEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.database.entity.ProductFamilyEntity
 import com.omdkirana.app.core.database.entity.PurchaseEntity
 import com.omdkirana.app.core.database.entity.PurchaseItemEntity
+import com.omdkirana.app.core.database.entity.PurchaseListItemEntity
 import com.omdkirana.app.core.database.entity.StockMovementEntity
 import com.omdkirana.app.core.database.entity.SupplierEntity
 import com.omdkirana.app.core.database.entity.SupplierLedgerEntity
@@ -163,6 +165,37 @@ interface ProductDao {
 
     @Query("DELETE FROM voice_corrections WHERE id = :correctionId")
     suspend fun deleteVoiceCorrection(correctionId: String)
+
+    // Maharashtra Master Catalogue & Purchase / Restock List
+    @Query("SELECT * FROM master_catalog ORDER BY category ASC, canonicalName ASC")
+    fun observeMasterCatalog(): Flow<List<MasterCatalogEntity>>
+
+    @Query("SELECT * FROM master_catalog")
+    suspend fun getMasterCatalogOnce(): List<MasterCatalogEntity>
+
+    @Query("SELECT COUNT(*) FROM master_catalog")
+    suspend fun countMasterCatalog(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMasterCatalog(items: List<MasterCatalogEntity>)
+
+    @Query("SELECT * FROM purchase_list WHERE shopId = :shopId ORDER BY isChecked ASC, createdAt DESC")
+    fun observePurchaseList(shopId: String): Flow<List<PurchaseListItemEntity>>
+
+    @Query("SELECT * FROM purchase_list WHERE shopId = :shopId ORDER BY createdAt DESC")
+    suspend fun getAllPurchaseListOnce(shopId: String): List<PurchaseListItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPurchaseListItem(item: PurchaseListItemEntity)
+
+    @Query("UPDATE purchase_list SET isChecked = :checked WHERE id = :itemId")
+    suspend fun setPurchaseListItemChecked(itemId: String, checked: Boolean)
+
+    @Query("DELETE FROM purchase_list WHERE id = :itemId")
+    suspend fun deletePurchaseListItem(itemId: String)
+
+    @Query("DELETE FROM purchase_list WHERE shopId = :shopId AND isChecked = 1")
+    suspend fun clearCheckedPurchaseListItems(shopId: String)
 
     @Query("UPDATE products SET isActive = :active, updatedAt = :now WHERE id = :productId")
     suspend fun setProductActive(productId: String, active: Boolean, now: Long = System.currentTimeMillis())

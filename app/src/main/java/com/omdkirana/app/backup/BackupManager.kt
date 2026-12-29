@@ -20,6 +20,7 @@ import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.database.entity.ProductFamilyEntity
 import com.omdkirana.app.core.database.entity.PurchaseEntity
 import com.omdkirana.app.core.database.entity.PurchaseItemEntity
+import com.omdkirana.app.core.database.entity.PurchaseListItemEntity
 import com.omdkirana.app.core.database.entity.SaleEntity
 import com.omdkirana.app.core.database.entity.SaleItemEntity
 import com.omdkirana.app.core.database.entity.ShopEntity
@@ -56,7 +57,7 @@ class BackupManager(
     private val database: KiranaDatabase
 ) {
     companion object {
-        private const val BACKUP_FORMAT_VERSION = 6
+        private const val BACKUP_FORMAT_VERSION = 7
         private const val SALT_BYTES = 16
         private const val IV_BYTES = 12
         private const val PBKDF2_ITERATIONS = 10000
@@ -116,6 +117,7 @@ class BackupManager(
         val productAliases = parseProductAliases(root.optJSONArray("productAliases") ?: JSONArray(), shop.id)
         val voiceCorrections = parseVoiceCorrections(root.optJSONArray("voiceCorrections") ?: JSONArray(), shop.id)
         val heldBills = parseHeldBills(root.optJSONArray("heldBills") ?: JSONArray(), shop.id)
+        val purchaseList = parsePurchaseList(root.optJSONArray("purchaseList") ?: JSONArray(), shop.id)
         val customers = parseCustomers(root.optJSONArray("customers") ?: JSONArray(), shop.id)
         val suppliers = parseSuppliers(root.optJSONArray("suppliers") ?: JSONArray(), shop.id)
         val purchases = parsePurchases(root.optJSONArray("purchases") ?: JSONArray(), shop.id)
@@ -148,6 +150,7 @@ class BackupManager(
             productAliases.forEach { database.productDao().upsertProductAlias(it) }
             voiceCorrections.forEach { database.productDao().upsertVoiceCorrection(it) }
             heldBills.forEach { database.saleDao().upsertHeldBill(it) }
+            purchaseList.forEach { database.productDao().upsertPurchaseListItem(it) }
             customers.forEach { database.customerDao().upsertCustomer(it) }
             suppliers.forEach { database.productDao().upsertSupplier(it) }
             purchases.forEach { database.productDao().insertPurchase(it) }
@@ -181,6 +184,7 @@ class BackupManager(
         val productAliases = database.productDao().getAllAliasesOnce(shopId)
         val voiceCorrections = database.productDao().getAllVoiceCorrectionsOnce(shopId)
         val heldBills = database.saleDao().getHeldBillsOnce(shopId)
+        val purchaseList = database.productDao().getAllPurchaseListOnce(shopId)
         val customers = database.customerDao().observeCustomers(shopId).first()
         val suppliers = database.productDao().observeSuppliers(shopId).first()
         val purchases = database.productDao().observePurchases(shopId).first()
@@ -314,6 +318,21 @@ class BackupManager(
                         put("itemsJson", hb.itemsJson)
                         put("createdAt", hb.createdAt)
                         put("updatedAt", hb.updatedAt)
+                    })
+                }
+            })
+            put("purchaseList", JSONArray().apply {
+                purchaseList.forEach { pl ->
+                    put(JSONObject().apply {
+                        put("id", pl.id)
+                        put("masterCatalogId", pl.masterCatalogId ?: JSONObject.NULL)
+                        put("productName", pl.productName)
+                        put("quantityMillis", pl.quantityMillis)
+                        put("unit", pl.unit)
+                        put("estimatedUnitPricePaise", pl.estimatedUnitPricePaise)
+                        put("isChecked", pl.isChecked)
+                        put("notes", pl.notes)
+                        put("createdAt", pl.createdAt)
                     })
                 }
             })
@@ -652,6 +671,27 @@ class BackupManager(
                     itemsJson = o.getString("itemsJson"),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                     updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                )
+            )
+        }
+    }
+
+    private fun parsePurchaseList(arr: JSONArray, shopId: String) = buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val mcId = if (o.isNull("masterCatalogId")) null else o.optString("masterCatalogId").ifBlank { null }
+            add(
+                PurchaseListItemEntity(
+                    id = o.getString("id"),
+                    shopId = shopId,
+                    masterCatalogId = mcId,
+                    productName = o.getString("productName"),
+                    quantityMillis = o.optLong("quantityMillis", 1000L),
+                    unit = o.optString("unit", "pcs"),
+                    estimatedUnitPricePaise = o.optLong("estimatedUnitPricePaise", 0L),
+                    isChecked = o.optBoolean("isChecked", false),
+                    notes = o.optString("notes", ""),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
                 )
             )
         }

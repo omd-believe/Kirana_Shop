@@ -1,5 +1,7 @@
 package com.omdkirana.app.core.data
 
+import android.content.Context
+import com.omdkirana.app.core.catalog.MasterCatalogSeeder
 import com.omdkirana.app.core.catalog.ProductMatcher
 import com.omdkirana.app.core.catalog.ProductTextNormalizer
 import com.omdkirana.app.core.common.IdGenerator
@@ -8,12 +10,14 @@ import com.omdkirana.app.core.database.dao.BusinessDao
 import com.omdkirana.app.core.database.dao.ProductDao
 import com.omdkirana.app.core.database.entity.BrandEntity
 import com.omdkirana.app.core.database.entity.CategoryEntity
+import com.omdkirana.app.core.database.entity.MasterCatalogEntity
 import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductBarcodeEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.database.entity.ProductFamilyEntity
 import com.omdkirana.app.core.database.entity.PurchaseEntity
 import com.omdkirana.app.core.database.entity.PurchaseItemEntity
+import com.omdkirana.app.core.database.entity.PurchaseListItemEntity
 import com.omdkirana.app.core.database.entity.StockMovementEntity
 import com.omdkirana.app.core.database.entity.SupplierEntity
 import com.omdkirana.app.core.database.entity.SupplierLedgerEntity
@@ -169,6 +173,83 @@ class InventoryRepository(
 
     suspend fun getAllVoiceCorrectionsOnce(shopId: String): List<VoiceCorrectionEntity> =
         productDao.getAllVoiceCorrectionsOnce(shopId)
+
+    // Master Catalogue & Purchase / Restock List
+    fun observeMasterCatalog(): Flow<List<MasterCatalogEntity>> = productDao.observeMasterCatalog()
+
+    suspend fun getMasterCatalogOnce(context: Context? = null): List<MasterCatalogEntity> {
+        if (context != null && productDao.countMasterCatalog() == 0) {
+            val seed = MasterCatalogSeeder.loadFromAssets(context)
+            if (seed.isNotEmpty()) productDao.insertMasterCatalog(seed)
+        }
+        return productDao.getMasterCatalogOnce()
+    }
+
+    suspend fun ensureMasterCatalogSeeded(context: Context) {
+        if (productDao.countMasterCatalog() == 0) {
+            val seed = MasterCatalogSeeder.loadFromAssets(context)
+            if (seed.isNotEmpty()) productDao.insertMasterCatalog(seed)
+        }
+    }
+
+    fun observePurchaseList(shopId: String): Flow<List<PurchaseListItemEntity>> =
+        productDao.observePurchaseList(shopId)
+
+    suspend fun addToPurchaseList(
+        shopId: String,
+        productName: String,
+        quantityMillis: Long = 1000L,
+        unit: String = "pcs",
+        estimatedUnitPricePaise: Long = 0L,
+        masterCatalogId: String? = null,
+        notes: String = ""
+    ) {
+        productDao.upsertPurchaseListItem(
+            PurchaseListItemEntity(
+                id = IdGenerator.newUuid(),
+                shopId = shopId,
+                masterCatalogId = masterCatalogId,
+                productName = productName.trim(),
+                quantityMillis = quantityMillis,
+                unit = unit,
+                estimatedUnitPricePaise = estimatedUnitPricePaise,
+                notes = notes
+            )
+        )
+    }
+
+    suspend fun togglePurchaseListItem(itemId: String, checked: Boolean) =
+        productDao.setPurchaseListItemChecked(itemId, checked)
+
+    suspend fun deletePurchaseListItem(itemId: String) =
+        productDao.deletePurchaseListItem(itemId)
+
+    suspend fun clearCheckedPurchaseListItems(shopId: String) =
+        productDao.clearCheckedPurchaseListItems(shopId)
+
+    suspend fun addMasterItemToShopStock(
+        shopId: String,
+        item: MasterCatalogEntity,
+        openingStockMillis: Long = 0L
+    ): ProductEntity {
+        val saved = saveProduct(
+            shopId = shopId,
+            name = item.canonicalName,
+            barcode = "",
+            categoryName = item.category,
+            unit = item.defaultUnit,
+            purchasePricePaise = 0L,
+            sellingPricePaise = item.defaultPricePaise,
+            initialStockMillis = openingStockMillis,
+            minStockMillis = 5000L,
+            brandName = item.brandName,
+            variantLabel = item.variantLabel
+        )
+        item.aliasesCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }.take(8).forEach { alias ->
+            runCatching { addProductAlias(shopId, saved.id, alias) }
+        }
+        return saved
+    }
 
     /**
      * Records a shop-isolated confirmed voice correction ONLY after explicit shopkeeper confirmation.

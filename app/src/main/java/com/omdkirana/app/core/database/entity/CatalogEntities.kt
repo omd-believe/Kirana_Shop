@@ -274,3 +274,42 @@ data class SupplierLedgerEntity(
     val note: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "master_catalog",
+    indices = [
+        Index(value = ["category"]),
+        Index(value = ["canonicalName"])
+    ]
+)
+data class MasterCatalogEntity(
+    @PrimaryKey val id: String,
+    val canonicalName: String,
+    val category: String,
+    val brandName: String = "",
+    val variantLabel: String = "",
+    val defaultUnit: String = "pcs",
+    val defaultPricePaise: Long,
+    val packSizeLabel: String = "",
+    val aliasesCsv: String = ""
+)
+
+@Entity(
+    tableName = "purchase_list",
+    indices = [
+        Index(value = ["shopId"]),
+        Index(value = ["isChecked", "createdAt"])
+    ]
+)
+data class PurchaseListItemEntity(
+    @PrimaryKey val id: String,
+    val shopId: String,
+    val masterCatalogId: String? = null,
+    val productName: String,
+    val quantityMillis: Long = 1000L,
+    val unit: String = "pcs",
+    val estimatedUnitPricePaise: Long = 0L,
+    val isChecked: Boolean = false,
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)

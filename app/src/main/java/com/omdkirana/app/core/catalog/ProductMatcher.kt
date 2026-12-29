@@ -1,5 +1,6 @@
 package com.omdkirana.app.core.catalog
 
+import com.omdkirana.app.core.database.entity.MasterCatalogEntity
 import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
@@ -20,6 +21,21 @@ sealed class ProductMatchResult {
     ) : ProductMatchResult()
 
     data class NotFound(val query: String) : ProductMatchResult()
+}
+
+sealed class MasterCatalogMatchResult {
+    data class ExactSingle(
+        val item: MasterCatalogEntity,
+        val score: Double,
+        val matchedBy: String
+    ) : MasterCatalogMatchResult()
+
+    data class AmbiguousVariants(
+        val query: String,
+        val candidates: List<MasterCatalogEntity>
+    ) : MasterCatalogMatchResult()
+
+    data class NotFound(val query: String) : MasterCatalogMatchResult()
 }
 
 /**
@@ -272,5 +288,76 @@ object ProductMatcher {
             }
             product to exactBoost
         }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    /**
+     * Tier-2 lookup against Maharashtra Master Catalogue (maharashtra_master_catalog.json).
+     * Never returns raw STT noise as a product name — always returns clean canonicalName.
+     */
+    fun matchMasterCatalog(
+        rawQuery: String,
+        masterCatalog: List<MasterCatalogEntity>
+    ): MasterCatalogMatchResult {
+        val cleanQuery = rawQuery.trim()
+        val normalizedQuery = ProductTextNormalizer.normalize(cleanQuery)
+        if (normalizedQuery.isEmpty() || masterCatalog.isEmpty()) {
+            return MasterCatalogMatchResult.NotFound(rawQuery)
+        }
+
+        val queryTokens = normalizedQuery.split(' ').filter { it.isNotEmpty() }.toSet()
+        data class ScoredMaster(val item: MasterCatalogEntity, val score: Double, val matchedBy: String)
+
+        val scored = masterCatalog.mapNotNull { item ->
+            val aliases = item.aliasesCsv.split(',')
+                .map { ProductTextNormalizer.normalize(it) }
+                .filter { it.isNotEmpty() }
+            val normName = ProductTextNormalizer.normalize(item.canonicalName)
+            val normFull = ProductTextNormalizer.normalize(
+                listOf(item.brandName, item.canonicalName, item.variantLabel).filter { it.isNotBlank() }.joinToString(" ")
+            )
+
+            if (normName == normalizedQuery) return@mapNotNull ScoredMaster(item, 0.99, "master_name")
+            if (aliases.any { it == normalizedQuery }) return@mapNotNull ScoredMaster(item, 0.98, "master_alias")
+
+            val candidateTokens = buildSet {
+                addAll(normFull.split(' ').filter { it.isNotEmpty() })
+                aliases.forEach { a -> addAll(a.split(' ').filter { it.isNotEmpty() }) }
+            }
+
+            var tokenScoreSum = 0.0
+            for (qt in queryTokens) {
+                var bestTok = 0.0
+                for (ct in candidateTokens) {
+                    val sim = when {
+                        ct == qt -> 1.0
+                        qt.length >= 3 && ct.startsWith(qt) -> 0.92
+                        else -> fuzzySimilarity(qt, ct)
+                    }
+                    if (sim > bestTok) bestTok = sim
+                }
+                if (bestTok >= 0.78) tokenScoreSum += bestTok
+            }
+            val tokenOverlapScore = (tokenScoreSum / queryTokens.size.toDouble()) * 0.85
+
+            val bestPhraseFuzzy = maxOf(
+                fuzzySimilarity(normalizedQuery, normName),
+                aliases.maxOfOrNull { fuzzySimilarity(normalizedQuery, it) } ?: 0.0
+            ) * 0.86
+
+            val containsBoost = if (normFull.contains(normalizedQuery) ||
+                aliases.any { it.contains(normalizedQuery) }
+            ) 0.08 else 0.0
+
+            val finalScore = (max(tokenOverlapScore, bestPhraseFuzzy) + containsBoost).coerceAtMost(0.95)
+            if (finalScore >= 0.62) ScoredMaster(item, finalScore, "master_fuzzy") else null
+        }.sortedByDescending { it.score }
+
+        if (scored.isEmpty()) return MasterCatalogMatchResult.NotFound(cleanQuery)
+        val top = scored.first()
+        val close = scored.filter { top.score - it.score <= 0.06 }
+        if (close.size > 1 && top.score < 0.97) {
+            return MasterCatalogMatchResult.AmbiguousVariants(cleanQuery, close.map { it.item }.take(5))
+        }
+        return MasterCatalogMatchResult.ExactSingle(top.item, top.score, top.matchedBy)
     }
 }

@@ -85,9 +85,10 @@ object VoiceIntentParser {
     )
 
     private val numberWordsMillis = mapOf(
-        "ek" to 1000L, "एक" to 1000L, "one" to 1000L, "a" to 1000L,
-        "do" to 2000L, "don" to 2000L, "दो" to 2000L, "दोन" to 2000L, "two" to 2000L,
-        "teen" to 3000L, "tin" to 3000L, "तीन" to 3000L, "three" to 3000L,
+        "ek" to 1000L, "एक" to 1000L, "one" to 1000L, "a" to 1000L, "won" to 1000L, "van" to 1000L,
+        "do" to 2000L, "don" to 2000L, "dono" to 2000L, "दो" to 2000L, "दोन" to 2000L, "two" to 2000L,
+        "tune" to 2000L, "too" to 2000L, "tu" to 2000L,
+        "teen" to 3000L, "tin" to 3000L, "तीन" to 3000L, "three" to 3000L, "tree" to 3000L,
         "char" to 4000L, "chaar" to 4000L, "चार" to 4000L, "four" to 4000L,
         "paach" to 5000L, "paanch" to 5000L, "pach" to 5000L, "पाच" to 5000L, "पाँच" to 5000L, "five" to 5000L,
         "chhah" to 6000L, "saha" to 6000L, "सहा" to 6000L, "छह" to 6000L, "six" to 6000L,
@@ -119,7 +120,10 @@ object VoiceIntentParser {
     private val trailingCategoryFillers = setOf("biscuit", "biskut", "biscut", "बिस्कुट", "बिस्कीट")
 
     private val updateMarkers = listOf("kar do", "karo", "kara", "change", "set", "कर दो", "करा", "करो")
-    private val currencyTokens = setOf("rupaye", "rupees", "rupee", "rs", "inr", "रुपये", "रुपए", "₹")
+    private val currencyTokens = setOf(
+        "rupaye", "rupayat", "rupayala", "rupees", "rupee", "rs", "inr",
+        "रुपये", "रुपए", "रुपयात", "रुपयाला", "₹"
+    )
 
     fun parse(transcript: String): List<VoiceIntent> {
         val cleaned = transcript.trim()
@@ -180,7 +184,8 @@ object VoiceIntentParser {
         val isRemove = tokens.any { it in setOf("hatao", "hatav", "nikalo", "kadha", "remove", "delete", "हटाओ", "निकालो", "काढा") }
         val isExplicitAdd = tokens.any { it in setOf("add", "taka", "ankhi", "aankhi", "टाका", "आणखी", "जोड़ो", "जोडा") }
         val isUpdate = !isRemove && !isExplicitAdd && updateMarkers.any { lower.contains(it) }
-        val hasCurrency = tokens.any { it in currencyTokens || it.startsWith("₹") }
+        val hasCurrency = tokens.any { it in currencyTokens || it.startsWith("₹") } ||
+            Regex("\\bfor\\s+\\d+|\\d+\\s+la\\b").containsMatchIn(lower)
 
         if (isRemove || isUpdate || hasCurrency) {
             return listOf(parseSingleCommandClause(lower, tokens, isRemove, isUpdate, hasCurrency, chunk))
@@ -314,9 +319,9 @@ object VoiceIntentParser {
         hasCurrency: Boolean,
         rawClause: String
     ): VoiceIntent {
-        val hasPerUnitMarker = tokens.any { it in setOf("each", "per", "prati", "प्रति") } ||
-            Regex("(?:rupaye|rs|₹)\\s*(?:kilo|kg|litre|ltr|piece|pc|packet|pkt)").containsMatchIn(lower)
-        val hasTotalMarker = tokens.any { it in setOf("total", "kul", "कुल", "एकूण") }
+        val hasPerUnitMarker = tokens.any { it in setOf("each", "per", "prati", "प्रति", "rupayala", "रुपयाला", "wala", "वाला") } ||
+            Regex("(?:rupaye|rupayala|rs|₹)\\s*(?:kilo|kg|litre|ltr|piece|pc|packet|pkt)").containsMatchIn(lower)
+        val hasTotalMarker = tokens.any { it in setOf("total", "kul", "कुल", "एकूण", "rupayat", "रुपयात", "la", "for") }
 
         var extractedQtyMillis: Long? = null
         var extractedUnit: String? = null
@@ -346,7 +351,11 @@ object VoiceIntentParser {
 
             val numericMillis = parseAnyNumberMillis(tok)
             if (numericMillis != null) {
-                if (nextTok in currencyTokens || (extractedQtyMillis != null && hasCurrency && extractedPricePaise == null)) {
+                val isPriceContext = nextTok in currencyTokens ||
+                    nextTok == "la" ||
+                    prevTok == "for" ||
+                    (extractedQtyMillis != null && hasCurrency && extractedPricePaise == null)
+                if (isPriceContext) {
                     extractedPricePaise = numericMillis / 10L
                     i++
                     continue
@@ -374,7 +383,7 @@ object VoiceIntentParser {
                 continue
             }
 
-            if (tok in setOf("hatao", "hatav", "nikalo", "kadha", "remove", "delete", "हटाओ", "निकालो", "काढा", "kar", "kara", "change", "each", "per", "prati", "प्रति", "total", "kul", "कुल") ||
+            if (tok in setOf("hatao", "hatav", "nikalo", "kadha", "remove", "delete", "हटाओ", "निकालो", "काढा", "kar", "kara", "change", "each", "per", "prati", "प्रति", "total", "kul", "कुल", "for", "la") ||
                 tok in fillerWords
             ) {
                 i++

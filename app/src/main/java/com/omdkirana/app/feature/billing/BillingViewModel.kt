@@ -178,7 +178,8 @@ class BillingViewModel(
                             purchasePricePaise = obj.optLong("purchasePricePaise", 0L),
                             quantityMillis = obj.getLong("quantityMillis"),
                             discountPaise = obj.optLong("discountPaise", 0L),
-                            isCustomWalkIn = obj.optBoolean("isCustomWalkIn", false)
+                            isCustomWalkIn = obj.optBoolean("isCustomWalkIn", false),
+                            masterCatalogId = if (obj.isNull("masterCatalogId")) null else obj.optString("masterCatalogId").ifBlank { null }
                         )
                     )
                 }
@@ -358,21 +359,39 @@ class BillingViewModel(
         name: String,
         unit: String,
         unitPricePaise: Long,
-        quantityMillis: Long = QuantityUtils.ONE_UNIT_MILLIS
+        quantityMillis: Long = QuantityUtils.ONE_UNIT_MILLIS,
+        masterCatalogId: String? = null
     ) {
         val cleanName = name.trim().ifBlank { "Walk-in Item" }
         undoSnapshot = _uiState.value
         updateAndPersist { state ->
             val updated = state.cartItems + CartItem(
-                productId = "custom_${IdGenerator.newUuid()}",
+                productId = if (masterCatalogId != null) "mc_$masterCatalogId" else "custom_${IdGenerator.newUuid()}",
                 name = cleanName,
                 unit = unit,
                 unitPricePaise = unitPricePaise.coerceAtLeast(0L),
                 purchasePricePaise = 0L,
                 quantityMillis = quantityMillis.coerceAtLeast(1L),
-                isCustomWalkIn = true
+                isCustomWalkIn = true,
+                masterCatalogId = masterCatalogId
             )
             state.copy(cartItems = updated, searchQuery = "", canUndo = true)
+        }
+    }
+
+    fun addCartItemToPurchaseList(shopId: String, cartItem: CartItem) {
+        viewModelScope.launch {
+            container.inventoryRepository.addToPurchaseList(
+                shopId = shopId,
+                productName = cartItem.name,
+                quantityMillis = cartItem.quantityMillis,
+                unit = cartItem.unit,
+                estimatedUnitPricePaise = cartItem.unitPricePaise,
+                masterCatalogId = cartItem.masterCatalogId
+            )
+            _uiState.update {
+                it.copy(voiceStatusMessage = "Added \"${cartItem.name}\" to Purchase List")
+            }
         }
     }
 
@@ -424,7 +443,14 @@ class BillingViewModel(
             val products = container.inventoryRepository.getAllActiveProductsOnce(shopId)
             val aliases = container.inventoryRepository.getAllAliasesOnce(shopId)
             val corrections = container.inventoryRepository.getAllVoiceCorrectionsOnce(shopId)
-            val resolutions = VoiceBillingProcessor.processTranscript(transcript, products, aliases, corrections)
+            val masterCatalog = container.inventoryRepository.getMasterCatalogOnce(appCtx)
+            val resolutions = VoiceBillingProcessor.processTranscript(
+                transcript = transcript,
+                products = products,
+                aliases = aliases,
+                voiceCorrections = corrections,
+                masterCatalog = masterCatalog
+            )
             if (resolutions.isEmpty()) {
                 _uiState.update {
                     it.copy(lastTranscript = transcript, voiceStatusMessage = "Could not parse items from \"$transcript\".")
@@ -459,6 +485,16 @@ class BillingViewModel(
                     }
                     is VoiceResolution.AmbiguousPrice -> {
                         if (pendingPrice == null) pendingPrice = res
+                    }
+                    is VoiceResolution.MasterCatalogItem -> {
+                        addWalkInCustomItem(
+                            name = res.item.canonicalName,
+                            unit = res.unit,
+                            unitPricePaise = res.unitPricePaise,
+                            quantityMillis = res.quantityMillis,
+                            masterCatalogId = res.item.id
+                        )
+                        messages.add(res.displayMessage)
                     }
                     is VoiceResolution.WalkInCustomItem -> {
                         addWalkInCustomItem(
@@ -656,6 +692,7 @@ class BillingViewModel(
                         put("quantityMillis", item.quantityMillis)
                         put("discountPaise", item.discountPaise)
                         put("isCustomWalkIn", item.isCustomWalkIn)
+                        put("masterCatalogId", item.masterCatalogId ?: JSONObject.NULL)
                     })
                 }
             })
@@ -681,7 +718,8 @@ class BillingViewModel(
                             purchasePricePaise = obj.optLong("purchasePricePaise", 0L),
                             quantityMillis = obj.getLong("quantityMillis"),
                             discountPaise = obj.optLong("discountPaise", 0L),
-                            isCustomWalkIn = obj.optBoolean("isCustomWalkIn", false)
+                            isCustomWalkIn = obj.optBoolean("isCustomWalkIn", false),
+                            masterCatalogId = if (obj.isNull("masterCatalogId")) null else obj.optString("masterCatalogId").ifBlank { null }
                         )
                     )
                 }

@@ -43,7 +43,8 @@ fun MoreScreen(
     onOpenSuppliers: () -> Unit,
     onOpenExpenses: () -> Unit,
     onOpenReports: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenMasterCatalog: () -> Unit = {}
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -63,6 +64,14 @@ fun MoreScreen(
                 title = stringResource(R.string.customers_khata),
                 subtitle = stringResource(R.string.customers_subtitle),
                 onClick = onOpenCustomers
+            )
+        }
+        item {
+            MoreMenuItem(
+                icon = Icons.Default.ShoppingBag,
+                title = "Maharashtra Master Catalogue & Buy List",
+                subtitle = "Browse 80+ Kirana items, add to stock, or build restock list",
+                onClick = onOpenMasterCatalog
             )
         }
         item {

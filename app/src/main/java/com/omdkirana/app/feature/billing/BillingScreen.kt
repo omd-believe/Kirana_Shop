@@ -689,7 +689,8 @@ fun BillingScreen(
                             onEditQuantity = { editingQtyItem = item },
                             onEditPrice = { editingPriceItem = item },
                             onRemove = { viewModel.removeItem(item.productId) },
-                            onSaveWalkInToCatalog = { viewModel.saveWalkInItemToCatalog(shopId, item) }
+                            onSaveWalkInToCatalog = { viewModel.saveWalkInItemToCatalog(shopId, item) },
+                            onAddToPurchaseList = { viewModel.addCartItemToPurchaseList(shopId, item) }
                         )
                     }
                     if (products.isNotEmpty()) {
@@ -1124,7 +1125,8 @@ private fun CartItemRow(
     onEditQuantity: () -> Unit,
     onEditPrice: () -> Unit = {},
     onRemove: () -> Unit,
-    onSaveWalkInToCatalog: () -> Unit = {}
+    onSaveWalkInToCatalog: () -> Unit = {},
+    onAddToPurchaseList: () -> Unit = {}
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1145,13 +1147,18 @@ private fun CartItemRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val tagLabel = when {
+                        item.masterCatalogId != null -> " • Catalogue"
+                        item.isCustomWalkIn -> " • Walk-in"
+                        else -> ""
+                    }
                     Text(
                         text = if (item.isCustomWalkIn && item.unitPricePaise <= 0L) {
-                            "Enter ₹ / ${item.unit} • Walk-in"
+                            "Enter ₹ / ${item.unit}$tagLabel"
                         } else {
                             "${MoneyUtils.formatPaise(item.unitPricePaise)} / ${item.unit}" +
                                 (if (item.effectiveDiscountPaise > 0L) " • -${MoneyUtils.formatPaise(item.effectiveDiscountPaise)}" else "") +
-                                (if (item.isCustomWalkIn) " • Walk-in" else "")
+                                tagLabel
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = if (item.isCustomWalkIn && item.unitPricePaise <= 0L) {
@@ -1175,7 +1182,13 @@ private fun CartItemRow(
                                 onClick = onSaveWalkInToCatalog,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                             ) {
-                                Text("Save to Stock", style = MaterialTheme.typography.labelSmall, color = PrimaryGreen)
+                                Text("+ Stock", style = MaterialTheme.typography.labelSmall, color = PrimaryGreen)
+                            }
+                            TextButton(
+                                onClick = onAddToPurchaseList,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                            ) {
+                                Text("+ Buy List", style = MaterialTheme.typography.labelSmall, color = DeepGreen)
                             }
                         }
                     }

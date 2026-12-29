@@ -58,7 +58,8 @@ fun StockScreen(
     onOpenProduct: (String) -> Unit,
     onScanToAddProduct: () -> Unit,
     onEnterManually: () -> Unit,
-    onOpenScanner: () -> Unit
+    onOpenScanner: () -> Unit,
+    onOpenMasterCatalog: () -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
     var lowStockOnly by remember { mutableStateOf(false) }
@@ -97,7 +98,16 @@ fun StockScreen(
                 .padding(padding)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text(stringResource(R.string.nav_stock), style = MaterialTheme.typography.titleLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(stringResource(R.string.nav_stock), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = onOpenMasterCatalog) {
+                        Text("Master Catalogue & Buy List")
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),

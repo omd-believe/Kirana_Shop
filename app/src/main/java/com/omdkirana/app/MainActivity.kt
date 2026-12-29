@@ -60,6 +60,7 @@ import com.omdkirana.app.feature.customers.CustomerDetailScreen
 import com.omdkirana.app.feature.customers.CustomersScreen
 import com.omdkirana.app.feature.expenses.ExpensesScreen
 import com.omdkirana.app.feature.home.HomeScreen
+import com.omdkirana.app.feature.inventory.MasterCatalogScreen
 import com.omdkirana.app.feature.inventory.ProductDetailScreen
 import com.omdkirana.app.feature.inventory.ProductFormScreen
 import com.omdkirana.app.feature.inventory.StockScreen
@@ -290,7 +291,16 @@ private fun KiranaAppRoot(
                     onOpenProduct = { prodId -> navController.navigate(NavRoutes.productDetail(prodId)) },
                     onScanToAddProduct = { navController.navigate(NavRoutes.barcodeScanner("stock_add")) },
                     onEnterManually = { navController.navigate(NavRoutes.productForm()) },
-                    onOpenScanner = { navController.navigate(NavRoutes.barcodeScanner("stock_add")) }
+                    onOpenScanner = { navController.navigate(NavRoutes.barcodeScanner("stock_add")) },
+                    onOpenMasterCatalog = { navController.navigate(NavRoutes.MASTER_CATALOG) }
+                )
+            }
+
+            composable(NavRoutes.MASTER_CATALOG) {
+                MasterCatalogScreen(
+                    container = container,
+                    shopId = settings.shopId,
+                    onBack = { navController.popBackStack() }
                 )
             }
 
@@ -415,7 +425,8 @@ private fun KiranaAppRoot(
                     onOpenSuppliers = { navController.navigate(NavRoutes.SUPPLIERS) },
                     onOpenExpenses = { navController.navigate(NavRoutes.EXPENSES) },
                     onOpenReports = { navController.navigate(NavRoutes.REPORTS) },
-                    onOpenSettings = { navController.navigate(NavRoutes.SETTINGS) }
+                    onOpenSettings = { navController.navigate(NavRoutes.SETTINGS) },
+                    onOpenMasterCatalog = { navController.navigate(NavRoutes.MASTER_CATALOG) }
                 )
             }
 

@@ -19,6 +19,7 @@ object NavRoutes {
     const val PAYMENT = "payment"
     const val INVOICE_SUCCESS = "invoice_success/{saleId}"
     const val STOCK = "stock"
+    const val MASTER_CATALOG = "master_catalog"
     const val PRODUCT_DETAIL = "product_detail/{productId}"
     const val PRODUCT_FORM = "product_form?productId={productId}&barcode={barcode}"
     const val BARCODE_SCANNER = "barcode_scanner/{source}"

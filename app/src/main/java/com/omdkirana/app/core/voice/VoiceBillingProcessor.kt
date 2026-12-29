@@ -1,9 +1,11 @@
 package com.omdkirana.app.core.voice
 
+import com.omdkirana.app.core.catalog.MasterCatalogMatchResult
 import com.omdkirana.app.core.catalog.ProductMatchResult
 import com.omdkirana.app.core.catalog.ProductMatcher
 import com.omdkirana.app.core.common.ProductUnits
 import com.omdkirana.app.core.common.QuantityUtils
+import com.omdkirana.app.core.database.entity.MasterCatalogEntity
 import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
@@ -66,6 +68,14 @@ sealed class VoiceResolution {
         val displayMessage: String
     ) : VoiceResolution()
 
+    data class MasterCatalogItem(
+        val item: MasterCatalogEntity,
+        val quantityMillis: Long,
+        val unit: String,
+        val unitPricePaise: Long,
+        val displayMessage: String
+    ) : VoiceResolution()
+
     data class UnitMismatch(
         val product: ProductEntity,
         val requestedUnit: String,
@@ -92,7 +102,8 @@ object VoiceBillingProcessor {
         transcript: String,
         products: List<ProductEntity>,
         aliases: List<ProductAliasEntity>,
-        voiceCorrections: List<VoiceCorrectionEntity> = emptyList()
+        voiceCorrections: List<VoiceCorrectionEntity> = emptyList(),
+        masterCatalog: List<MasterCatalogEntity> = emptyList()
     ): List<VoiceResolution> {
         val intents = VoiceIntentParser.parse(transcript)
         return intents.map { intent ->
@@ -106,7 +117,8 @@ object VoiceBillingProcessor {
                     intentType = VoiceResolutionIntentType.ADD,
                     products = products,
                     aliases = aliases,
-                    voiceCorrections = voiceCorrections
+                    voiceCorrections = voiceCorrections,
+                    masterCatalog = masterCatalog
                 )
                 is VoiceIntent.UpdateQuantity -> resolveMatch(
                     query = intent.productQuery,
@@ -198,7 +210,8 @@ object VoiceBillingProcessor {
         intentType: VoiceResolutionIntentType,
         products: List<ProductEntity>,
         aliases: List<ProductAliasEntity>,
-        voiceCorrections: List<VoiceCorrectionEntity>
+        voiceCorrections: List<VoiceCorrectionEntity>,
+        masterCatalog: List<MasterCatalogEntity> = emptyList()
     ): VoiceResolution {
         return when (val match = matchWithCorrections(query, products, aliases, voiceCorrections)) {
             is ProductMatchResult.ExactSingle -> {
@@ -256,6 +269,60 @@ object VoiceBillingProcessor {
             }
             is ProductMatchResult.NotFound -> {
                 if (intentType == VoiceResolutionIntentType.ADD) {
+                    // Tier 2: Check Maharashtra Master Catalogue for clean canonical name + default price
+                    if (masterCatalog.isNotEmpty()) {
+                        when (val masterMatch = ProductMatcher.matchMasterCatalog(query, masterCatalog)) {
+                            is MasterCatalogMatchResult.ExactSingle -> {
+                                val mc = masterMatch.item
+                                val convertedMillis = QuantityUtils.convertToProductUnitMillis(
+                                    quantityMillis = quantityMillis,
+                                    fromUnit = requestedUnit,
+                                    toUnit = mc.defaultUnit
+                                ) ?: quantityMillis
+                                val targetUnit = if (QuantityUtils.convertToProductUnitMillis(quantityMillis, requestedUnit, mc.defaultUnit) != null) mc.defaultUnit else (requestedUnit ?: mc.defaultUnit)
+                                val unitPrice = when {
+                                    spokenPricePaise != null && spokenPricePaise > 0L -> {
+                                        if (spokenPriceMode == SpokenPriceMode.PER_UNIT || convertedMillis == QuantityUtils.ONE_UNIT_MILLIS) spokenPricePaise
+                                        else (spokenPricePaise * 1000L) / convertedMillis.coerceAtLeast(1L)
+                                    }
+                                    else -> mc.defaultPricePaise
+                                }
+                                val qtyLabel = QuantityUtils.formatQuantity(convertedMillis, targetUnit)
+                                return VoiceResolution.MasterCatalogItem(
+                                    item = mc,
+                                    quantityMillis = convertedMillis,
+                                    unit = targetUnit,
+                                    unitPricePaise = unitPrice,
+                                    displayMessage = "Added $qtyLabel ${mc.canonicalName}"
+                                )
+                            }
+                            is MasterCatalogMatchResult.AmbiguousVariants -> {
+                                val topMc = masterMatch.candidates.first()
+                                val convertedMillis = QuantityUtils.convertToProductUnitMillis(
+                                    quantityMillis = quantityMillis,
+                                    fromUnit = requestedUnit,
+                                    toUnit = topMc.defaultUnit
+                                ) ?: quantityMillis
+                                val unitPrice = when {
+                                    spokenPricePaise != null && spokenPricePaise > 0L -> {
+                                        if (spokenPriceMode == SpokenPriceMode.PER_UNIT || convertedMillis == QuantityUtils.ONE_UNIT_MILLIS) spokenPricePaise
+                                        else (spokenPricePaise * 1000L) / convertedMillis.coerceAtLeast(1L)
+                                    }
+                                    else -> topMc.defaultPricePaise
+                                }
+                                val qtyLabel = QuantityUtils.formatQuantity(convertedMillis, topMc.defaultUnit)
+                                return VoiceResolution.MasterCatalogItem(
+                                    item = topMc,
+                                    quantityMillis = convertedMillis,
+                                    unit = topMc.defaultUnit,
+                                    unitPricePaise = unitPrice,
+                                    displayMessage = "Added $qtyLabel ${topMc.canonicalName}"
+                                )
+                            }
+                            is MasterCatalogMatchResult.NotFound -> Unit
+                        }
+                    }
+
                     val unit = requestedUnit?.takeIf { it.isNotBlank() } ?: ProductUnits.PCS
                     val unitPrice = when {
                         spokenPricePaise == null || spokenPricePaise <= 0L -> 0L

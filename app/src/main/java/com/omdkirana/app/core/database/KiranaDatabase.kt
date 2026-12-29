@@ -21,6 +21,7 @@ import com.omdkirana.app.core.database.entity.DailyClosingEntity
 import com.omdkirana.app.core.database.entity.DeviceEntity
 import com.omdkirana.app.core.database.entity.ExpenseEntity
 import com.omdkirana.app.core.database.entity.HeldBillEntity
+import com.omdkirana.app.core.database.entity.MasterCatalogEntity
 import com.omdkirana.app.core.database.entity.PaymentEntity
 import com.omdkirana.app.core.database.entity.ProductAliasEntity
 import com.omdkirana.app.core.database.entity.ProductBarcodeEntity
@@ -28,6 +29,7 @@ import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.database.entity.ProductFamilyEntity
 import com.omdkirana.app.core.database.entity.PurchaseEntity
 import com.omdkirana.app.core.database.entity.PurchaseItemEntity
+import com.omdkirana.app.core.database.entity.PurchaseListItemEntity
 import com.omdkirana.app.core.database.entity.SaleEntity
 import com.omdkirana.app.core.database.entity.SaleItemEntity
 import com.omdkirana.app.core.database.entity.ShopEntity
@@ -49,6 +51,7 @@ import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
         ProductBarcodeEntity::class,
         ProductAliasEntity::class,
         VoiceCorrectionEntity::class,
+        MasterCatalogEntity::class,
         CategoryEntity::class,
         CustomerEntity::class,
         SupplierEntity::class,
@@ -57,6 +60,7 @@ import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
         PaymentEntity::class,
         PurchaseEntity::class,
         PurchaseItemEntity::class,
+        PurchaseListItemEntity::class,
         StockMovementEntity::class,
         CustomerLedgerEntity::class,
         SupplierLedgerEntity::class,
@@ -67,7 +71,7 @@ import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
         AuditLogEntity::class,
         AppSettingsEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class KiranaDatabase : RoomDatabase() {
@@ -231,6 +235,49 @@ abstract class KiranaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `master_catalog` (
+                        `id` TEXT NOT NULL,
+                        `canonicalName` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `brandName` TEXT NOT NULL,
+                        `variantLabel` TEXT NOT NULL,
+                        `defaultUnit` TEXT NOT NULL,
+                        `defaultPricePaise` INTEGER NOT NULL,
+                        `packSizeLabel` TEXT NOT NULL,
+                        `aliasesCsv` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_master_catalog_category` ON `master_catalog` (`category`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_master_catalog_canonicalName` ON `master_catalog` (`canonicalName`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `purchase_list` (
+                        `id` TEXT NOT NULL,
+                        `shopId` TEXT NOT NULL,
+                        `masterCatalogId` TEXT,
+                        `productName` TEXT NOT NULL,
+                        `quantityMillis` INTEGER NOT NULL,
+                        `unit` TEXT NOT NULL,
+                        `estimatedUnitPricePaise` INTEGER NOT NULL,
+                        `isChecked` INTEGER NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_purchase_list_shopId` ON `purchase_list` (`shopId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_purchase_list_isChecked_createdAt` ON `purchase_list` (`isChecked`, `createdAt`)")
+            }
+        }
+
         /**
          * Explicit migration registry. Never use fallbackToDestructiveMigration in production.
          */
@@ -239,7 +286,8 @@ abstract class KiranaDatabase : RoomDatabase() {
             MIGRATION_2_3,
             MIGRATION_3_4,
             MIGRATION_4_5,
-            MIGRATION_5_6
+            MIGRATION_5_6,
+            MIGRATION_6_7
         )
 
         fun getInstance(context: Context): KiranaDatabase {
