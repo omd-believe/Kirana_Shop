@@ -1,5 +1,6 @@
 package com.omdkirana.app.core.voice
 
+import com.omdkirana.app.core.common.ProductUnits
 import com.omdkirana.app.core.common.QuantityUtils
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -72,11 +73,16 @@ class VoiceTranscriptGate(private val debounceWindowMs: Long = 1500L) {
 
 /**
  * Deterministic multilingual voice intent parser for Hindi, Marathi, English, and mixed speech.
+ * Supports both delimited and unpunctuated multi-item utterances, as well as both
+ * [QTY] [UNIT?] [PRODUCT] and [PRODUCT] [QTY] [UNIT?] word orders.
  * Never invents prices, products, or commits sales.
  */
 object VoiceIntentParser {
 
-    private val clauseSplitRegex = Regex("\\s*(?:\\band\\b|\\baur\\b|\\bani\\b|आणि|और)\\s*", RegexOption.IGNORE_CASE)
+    private val clauseSplitRegex = Regex(
+        "\\s*(?:;|\\band\\b|\\baur\\b|\\bani\\b|\\bthen\\b|\\bnantar\\b|आणि|और|नंतर|,(?!\\s*(?:₹|rs\\b|rupaye\\b|\\d+(?:\\.\\d+)?\\s*(?:rupaye|rupees|rs|₹))))\\s*",
+        RegexOption.IGNORE_CASE
+    )
 
     private val numberWordsMillis = mapOf(
         "ek" to 1000L, "एक" to 1000L, "one" to 1000L, "a" to 1000L,
@@ -92,8 +98,10 @@ object VoiceIntentParser {
         "pandrah" to 15000L, "pandhra" to 15000L, "पंधरा" to 15000L, "पंद्रह" to 15000L, "fifteen" to 15000L,
         "bees" to 20000L, "vis" to 20000L, "वीस" to 20000L, "बीस" to 20000L, "twenty" to 20000L,
         "pachas" to 50000L, "pannas" to 50000L, "पन्नास" to 50000L, "पचास" to 50000L, "fifty" to 50000L,
-        "sau" to 100000L, "शंभर" to 100000L, "सौ" to 100000L, "hundred" to 100000L,
-        // Kirana fractional idioms
+        "sau" to 100000L, "शंभर" to 100000L, "सौ" to 100000L, "hundred" to 100000L
+    )
+
+    private val fractionWordsMillis = mapOf(
         "aadha" to 500L, "adha" to 500L, "ardha" to 500L, "आधा" to 500L, "अर्धा" to 500L, "half" to 500L,
         "pav" to 250L, "paav" to 250L, "पाव" to 250L, "quarter" to 250L,
         "pauna" to 750L, "paun" to 750L, "पाऊण" to 750L, "पौन" to 750L,
@@ -102,77 +110,210 @@ object VoiceIntentParser {
         "dhai" to 2500L, "adich" to 2500L, "अडीच" to 2500L, "ढाई" to 2500L
     )
 
-    private val addFillerWords = setOf(
-        "add", "karo", "kar", "de", "do", "dena", "dya", "taka", "tak", "ankhi", "aankhi",
-        "के", "का", "की", "और", "आणखी", "टाका", "द्या", "दे", "दो", "करो", "जोड़ो", "जोडा", "wala", "वाला"
+    private val fillerWords = setOf(
+        "add", "karo", "kar", "de", "do", "dena", "dya", "dyacha", "dyaycha", "mala",
+        "taka", "tak", "ankhi", "aankhi", "wala", "ke", "ka", "ki", "to", "from", "bill",
+        "मला", "द्या", "दे", "दो", "करो", "आणखी", "टाका", "जोड़ो", "जोडा", "और", "के", "का", "की", "वाला"
     )
 
-    private val updateMarkers = listOf("kar do", "karo", "kara", "change", "set", "कर दो", "करा", "करो")
+    private val trailingCategoryFillers = setOf("biscuit", "biskut", "biscut", "बिस्कुट", "बिस्कीट")
 
+    private val updateMarkers = listOf("kar do", "karo", "kara", "change", "set", "कर दो", "करा", "करो")
     private val currencyTokens = setOf("rupaye", "rupees", "rupee", "rs", "inr", "रुपये", "रुपए", "₹")
 
     fun parse(transcript: String): List<VoiceIntent> {
         val cleaned = transcript.trim()
         if (cleaned.isEmpty()) return emptyList()
 
-        val clauses = cleaned.split(clauseSplitRegex).map { it.trim() }.filter { it.isNotEmpty() }
-        return clauses.map { parseClause(it) }
+        val chunks = cleaned.split(clauseSplitRegex).map { it.trim() }.filter { it.isNotEmpty() }
+        val result = mutableListOf<VoiceIntent>()
+        for (chunk in chunks) {
+            result.addAll(parseChunk(chunk))
+        }
+        return result
     }
 
-    private fun parseClause(clause: String): VoiceIntent {
-        val lower = clause.trim().lowercase().replace(",", " ")
+    private fun parseChunk(chunk: String): List<VoiceIntent> {
+        val lower = chunk.trim().lowercase().replace("-", " ").replace(",", " ")
         val tokens = lower.replace(Regex("[.?!]+$"), "").split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (tokens.isEmpty()) return VoiceIntent.Unknown(clause)
+        if (tokens.isEmpty()) return listOf(VoiceIntent.Unknown(chunk))
 
         // Session-level commands
         if (lower.contains("undo") || lower.contains("galat hai") || lower.contains("चूक झाली") || lower.contains("गलत है")) {
-            return VoiceIntent.UndoLast
+            return listOf(VoiceIntent.UndoLast)
         }
         if (lower.contains("hold") || lower.contains("होल्ड")) {
-            return VoiceIntent.HoldBill
+            return listOf(VoiceIntent.HoldBill)
         }
         if (lower.contains("resume") || lower.contains("पुन्हा सुरू") || lower.contains("wapas lao")) {
-            return VoiceIntent.ResumeBill
+            return listOf(VoiceIntent.ResumeBill)
         }
         if (tokens.size <= 3 && (lower.contains("repeat") || lower == "ek aur" || lower == "same")) {
-            return VoiceIntent.RepeatLast
+            return listOf(VoiceIntent.RepeatLast)
         }
+        if (lower.contains("upi")) return listOf(VoiceIntent.SelectPayment("UPI"))
+        if (lower.contains("cash payment") || lower == "cash") return listOf(VoiceIntent.SelectPayment("CASH"))
+        if (lower.contains("khata payment") || lower == "credit" || lower == "udhari") return listOf(VoiceIntent.SelectPayment("CREDIT"))
 
-        // Payment method selection
-        if (lower.contains("upi")) return VoiceIntent.SelectPayment("UPI")
-        if (lower.contains("cash payment") || lower == "cash") return VoiceIntent.SelectPayment("CASH")
-        if (lower.contains("khata payment") || lower == "credit" || lower == "udhari") return VoiceIntent.SelectPayment("CREDIT")
-
-        // Customer selection: "Customer Rahul", "Rahul ke naam pe", "Ramesh khata"
         if (tokens.firstOrNull() == "customer" && tokens.size >= 2) {
-            return VoiceIntent.SelectCustomer(tokens.drop(1).joinToString(" "))
+            return listOf(VoiceIntent.SelectCustomer(tokens.drop(1).joinToString(" ")))
         }
         if (lower.contains("ke naam") || lower.contains("khata") || lower.contains("उधारीवर")) {
             val custTokens = tokens.filterNot {
                 it in setOf("customer", "ke", "naam", "pe", "par", "khata", "mein", "likho", "उधारीवर", "टाका", "खाते", "में")
             }
-            if (custTokens.isNotEmpty()) return VoiceIntent.SelectCustomer(custTokens.joinToString(" "))
+            if (custTokens.isNotEmpty()) return listOf(VoiceIntent.SelectCustomer(custTokens.joinToString(" ")))
         }
 
-        // Discount command
         if (lower.contains("discount") || lower.contains("off") || lower.contains("छूट")) {
             val pctMatch = Regex("(\\d+)\\s*%").find(lower)
             if (pctMatch != null) {
-                return VoiceIntent.ApplyDiscount(percent = pctMatch.groupValues[1].toIntOrNull())
+                return listOf(VoiceIntent.ApplyDiscount(percent = pctMatch.groupValues[1].toIntOrNull()))
             }
-            val amtToken = tokens.firstNotNullOfOrNull { parseNumericTokenMillis(it) ?: numberWordsMillis[it] }
+            val amtToken = tokens.firstNotNullOfOrNull { parseAnyNumberMillis(it) }
             if (amtToken != null) {
-                // amtToken is in millis of rupees -> paise = millis / 10
-                return VoiceIntent.ApplyDiscount(amountPaise = amtToken / 10L)
+                return listOf(VoiceIntent.ApplyDiscount(amountPaise = amtToken / 10L))
             }
         }
 
+        // If the chunk has explicit remove/update/price markers, parse as a single command clause
         val isRemove = tokens.any { it in setOf("hatao", "hatav", "nikalo", "kadha", "remove", "delete", "हटाओ", "निकालो", "काढा") }
         val isExplicitAdd = tokens.any { it in setOf("add", "taka", "ankhi", "aankhi", "टाका", "आणखी", "जोड़ो", "जोडा") }
         val isUpdate = !isRemove && !isExplicitAdd && updateMarkers.any { lower.contains(it) }
-
-        // Detect price expression if currency token or per-unit rate is present
         val hasCurrency = tokens.any { it in currencyTokens || it.startsWith("₹") }
+
+        if (isRemove || isUpdate || hasCurrency) {
+            return listOf(parseSingleCommandClause(lower, tokens, isRemove, isUpdate, hasCurrency, chunk))
+        }
+
+        // Otherwise, run the multi-item state-machine token scanner (handles unpunctuated lists & both word orders)
+        return scanMultiItemTokens(tokens, chunk)
+    }
+
+    private fun scanMultiItemTokens(tokens: List<String>, rawChunk: String): List<VoiceIntent> {
+        data class ItemDraft(
+            val productTokens: MutableList<String> = mutableListOf(),
+            var qtyMillis: Long? = null,
+            var unit: String? = null,
+            var inferredWeightUnitFromFraction: Boolean = false,
+            var qtyAppearedBeforeProduct: Boolean = false
+        )
+
+        val drafts = mutableListOf<ItemDraft>()
+        var current = ItemDraft()
+
+        fun flushCurrent() {
+            if (current.productTokens.isNotEmpty()) {
+                drafts.add(current)
+            }
+            current = ItemDraft()
+        }
+
+        var i = 0
+        while (i < tokens.size) {
+            val tok = tokens[i]
+            val nextTok = tokens.getOrNull(i + 1)
+            val prevTok = tokens.getOrNull(i - 1)
+
+            // Handle compound "ek pav" / "एक पाव" -> 0.25, "dhai sau" -> 250
+            if ((tok == "ek" || tok == "एक" || tok == "one") && nextTok != null && fractionWordsMillis.containsKey(nextTok)) {
+                if (current.productTokens.isNotEmpty() && current.qtyMillis != null) {
+                    flushCurrent()
+                }
+                if (current.productTokens.isEmpty()) current.qtyAppearedBeforeProduct = true
+                current.qtyMillis = fractionWordsMillis[nextTok]
+                current.inferredWeightUnitFromFraction = true
+                i += 2
+                continue
+            }
+            if ((tok == "dhai" || tok == "ढाई") && (nextTok == "sau" || nextTok == "सौ")) {
+                if (current.productTokens.isNotEmpty() && current.qtyMillis != null) {
+                    flushCurrent()
+                }
+                if (current.productTokens.isEmpty()) current.qtyAppearedBeforeProduct = true
+                current.qtyMillis = 250000L
+                i += 2
+                continue
+            }
+
+            val qtyVal = parseAnyNumberMillis(tok)
+            if (qtyVal != null) {
+                // If qty appeared BEFORE product (e.g. "ek parle g 10") and no unit follows this number,
+                // treat bare trailing number as a pack-size suffix of the product name!
+                val nextIsUnit = nextTok != null && isKnownUnitToken(nextTok)
+                if (current.productTokens.isNotEmpty() && current.qtyMillis != null && current.qtyAppearedBeforeProduct && !nextIsUnit) {
+                    current.productTokens.add(tok)
+                    i++
+                    continue
+                }
+                if (current.productTokens.isNotEmpty() && current.qtyMillis != null) {
+                    flushCurrent()
+                }
+                if (current.qtyMillis == null) {
+                    if (current.productTokens.isEmpty()) current.qtyAppearedBeforeProduct = true
+                    current.qtyMillis = qtyVal
+                    if (fractionWordsMillis.containsKey(tok)) {
+                        current.inferredWeightUnitFromFraction = true
+                    }
+                    i++
+                    continue
+                }
+            }
+
+            val unitNorm = QuantityUtils.normalizeUnit(tok)
+            val prevWasNumber = prevTok != null && parseAnyNumberMillis(prevTok) != null
+            val isSingleLetter = tok.length == 1
+            if (unitNorm.isNotEmpty() && tok != "a" && isKnownUnitToken(tok) &&
+                (!isSingleLetter || prevWasNumber || current.productTokens.isEmpty())
+            ) {
+                if (current.unit == null) {
+                    current.unit = unitNorm
+                }
+                i++
+                continue
+            }
+
+            if (tok in fillerWords) {
+                i++
+                continue
+            }
+
+            // Trailing category word after product + qty (e.g. "Parle-G two biscuit")
+            if (tok in trailingCategoryFillers && current.productTokens.isNotEmpty() && current.qtyMillis != null) {
+                i++
+                continue
+            }
+
+            // New product word after [PRODUCT] [QTY] (Product-First order) -> closes previous item and starts next item!
+            if (current.productTokens.isNotEmpty() && current.qtyMillis != null && !current.qtyAppearedBeforeProduct) {
+                flushCurrent()
+            }
+
+            current.productTokens.add(tok)
+            i++
+        }
+        flushCurrent()
+
+        if (drafts.isEmpty()) return listOf(VoiceIntent.Unknown(rawChunk))
+
+        return drafts.map { d ->
+            val inferredUnit = d.unit ?: if (d.inferredWeightUnitFromFraction) ProductUnits.KG else null
+            VoiceIntent.AddItem(
+                productQuery = d.productTokens.joinToString(" ").trim(),
+                quantityMillis = d.qtyMillis ?: QuantityUtils.ONE_UNIT_MILLIS,
+                unit = inferredUnit
+            )
+        }
+    }
+
+    private fun parseSingleCommandClause(
+        lower: String,
+        tokens: List<String>,
+        isRemove: Boolean,
+        isUpdate: Boolean,
+        hasCurrency: Boolean,
+        rawClause: String
+    ): VoiceIntent {
         val hasPerUnitMarker = tokens.any { it in setOf("each", "per", "prati", "प्रति") } ||
             Regex("(?:rupaye|rs|₹)\\s*(?:kilo|kg|litre|ltr|piece|pc|packet|pkt)").containsMatchIn(lower)
         val hasTotalMarker = tokens.any { it in setOf("total", "kul", "कुल", "एकूण") }
@@ -186,8 +327,8 @@ object VoiceIntentParser {
         while (i < tokens.size) {
             val tok = tokens[i]
             val nextTok = tokens.getOrNull(i + 1)
+            val prevTok = tokens.getOrNull(i - 1)
 
-            // Handle "₹50" or "50₹"
             if (tok.startsWith("₹") && tok.length > 1) {
                 val pMillis = parseNumericTokenMillis(tok.removePrefix("₹"))
                 if (pMillis != null) {
@@ -197,16 +338,14 @@ object VoiceIntentParser {
                 }
             }
 
-            // Handle compound "dhai sau" = 250, "ek sau" = 100
             if ((tok == "dhai" || tok == "ढाई") && (nextTok == "sau" || nextTok == "सौ")) {
                 extractedQtyMillis = 250000L
                 i += 2
                 continue
             }
 
-            val numericMillis = parseNumericTokenMillis(tok) ?: numberWordsMillis[tok]
+            val numericMillis = parseAnyNumberMillis(tok)
             if (numericMillis != null) {
-                // If followed by currency token or preceded by currency/already have quantity & hasCurrency -> price!
                 if (nextTok in currencyTokens || (extractedQtyMillis != null && hasCurrency && extractedPricePaise == null)) {
                     extractedPricePaise = numericMillis / 10L
                     i++
@@ -225,19 +364,18 @@ object VoiceIntentParser {
             }
 
             val unit = QuantityUtils.normalizeUnit(tok)
-            val prevTok = tokens.getOrNull(i - 1)
-            val prevWasNumber = prevTok != null && (parseNumericTokenMillis(prevTok) != null || numberWordsMillis.containsKey(prevTok))
-            val isSingleLetterUnit = tok.length == 1
-            if (unit.isNotEmpty() && tok != "a" && isKnownUnitToken(tok) && (!isSingleLetterUnit || prevWasNumber || productTokens.isEmpty())) {
-                if (extractedUnit == null) {
-                    extractedUnit = unit
-                }
+            val prevWasNumber = prevTok != null && parseAnyNumberMillis(prevTok) != null
+            val isSingleLetter = tok.length == 1
+            if (unit.isNotEmpty() && tok != "a" && isKnownUnitToken(tok) &&
+                (!isSingleLetter || prevWasNumber || productTokens.isEmpty())
+            ) {
+                if (extractedUnit == null) extractedUnit = unit
                 i++
                 continue
             }
 
-            if (tok in setOf("hatao", "hatav", "nikalo", "kadha", "remove", "delete", "हटाओ", "निकालो", "काढा", "kar", "kara", "change", "to", "from", "bill", "each", "per", "prati", "प्रति", "total", "kul", "कुल") ||
-                tok in addFillerWords
+            if (tok in setOf("hatao", "hatav", "nikalo", "kadha", "remove", "delete", "हटाओ", "निकालो", "काढा", "kar", "kara", "change", "each", "per", "prati", "प्रति", "total", "kul", "कुल") ||
+                tok in fillerWords
             ) {
                 i++
                 continue
@@ -248,7 +386,7 @@ object VoiceIntentParser {
         }
 
         val productQuery = productTokens.joinToString(" ").trim()
-        if (productQuery.isEmpty()) return VoiceIntent.Unknown(clause)
+        if (productQuery.isEmpty()) return VoiceIntent.Unknown(rawClause)
 
         val priceMode = when {
             extractedPricePaise == null -> SpokenPriceMode.NONE
@@ -257,7 +395,6 @@ object VoiceIntentParser {
             else -> SpokenPriceMode.AMBIGUOUS
         }
 
-        // Price-only update (e.g., "Sugar 45 rupaye kilo")
         if (extractedPricePaise != null && extractedQtyMillis == null && !isRemove) {
             return VoiceIntent.UpdatePrice(
                 productQuery = productQuery,
@@ -278,6 +415,10 @@ object VoiceIntentParser {
                 spokenPriceMode = priceMode
             )
         }
+    }
+
+    private fun parseAnyNumberMillis(token: String): Long? {
+        return parseNumericTokenMillis(token) ?: numberWordsMillis[token] ?: fractionWordsMillis[token]
     }
 
     private fun parseNumericTokenMillis(token: String): Long? {

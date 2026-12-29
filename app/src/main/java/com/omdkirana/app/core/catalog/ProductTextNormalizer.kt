@@ -72,7 +72,9 @@ object ProductTextNormalizer {
         // Common Hinglish / English phonetic spelling variants
         "doodh" to "dudh",
         "cheeni" to "chini",
-        "shakkar" to "sakar",
+        "shakkar" to "sakhar",
+        "sakkar" to "sakhar",
+        "sakar" to "sakhar",
         "sakhar" to "sakhar",
         "aata" to "ata",
         "atta" to "ata",
@@ -81,10 +83,15 @@ object ProductTextNormalizer {
         "jeera" to "jira",
         "pohe" to "poha",
         "sooji" to "suji",
+        "raava" to "rava",
         "aloo" to "alu",
         "meeth" to "mith",
         "paani" to "pani",
         "parleg" to "parle g",
+        "parleji" to "parle g",
+        "parliji" to "parle g",
+        "parli" to "parle",
+        "ji" to "g",
         "biscut" to "biscuit",
         "biskut" to "biscuit"
     )

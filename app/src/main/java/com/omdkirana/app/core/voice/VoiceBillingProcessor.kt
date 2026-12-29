@@ -255,9 +255,10 @@ object VoiceBillingProcessor {
                 )
             }
             is ProductMatchResult.NotFound -> {
-                if (spokenPricePaise != null && spokenPricePaise > 0L && intentType == VoiceResolutionIntentType.ADD) {
+                if (intentType == VoiceResolutionIntentType.ADD) {
                     val unit = requestedUnit?.takeIf { it.isNotBlank() } ?: ProductUnits.PCS
                     val unitPrice = when {
+                        spokenPricePaise == null || spokenPricePaise <= 0L -> 0L
                         spokenPriceMode == SpokenPriceMode.PER_UNIT || quantityMillis == QuantityUtils.ONE_UNIT_MILLIS -> spokenPricePaise
                         else -> (spokenPricePaise * 1000L) / quantityMillis.coerceAtLeast(1L)
                     }
@@ -268,7 +269,8 @@ object VoiceBillingProcessor {
                         quantityMillis = quantityMillis,
                         unit = unit,
                         unitPricePaise = unitPrice,
-                        displayMessage = "Added walk-in $qtyLabel $displayName"
+                        displayMessage = if (unitPrice > 0L) "Added walk-in $qtyLabel $displayName"
+                        else "Added $qtyLabel $displayName (Tap ₹)"
                     )
                 } else {
                     VoiceResolution.UnknownProduct(

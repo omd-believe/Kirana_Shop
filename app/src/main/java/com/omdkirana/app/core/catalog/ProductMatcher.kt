@@ -136,7 +136,7 @@ object ProductMatcher {
 
             val finalScore = (max(tokenOverlapScore, bestPhraseFuzzy) + containsBoost).coerceAtMost(0.95)
             val matchedBy = if (tokenOverlapScore >= bestPhraseFuzzy) "tokens" else "fuzzy"
-            if (finalScore >= 0.66) Scored(product, finalScore, matchedBy) else null
+            if (finalScore >= 0.60) Scored(product, finalScore, matchedBy) else null
         }.sortedByDescending { it.score }
 
         if (scored.isEmpty()) return ProductMatchResult.NotFound(cleanQuery)

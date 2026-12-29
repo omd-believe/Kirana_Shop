@@ -97,6 +97,7 @@ fun BillingScreen(
     }.collectAsState(initial = emptyList())
 
     var editingQtyItem by remember { mutableStateOf<CartItem?>(null) }
+    var editingPriceItem by remember { mutableStateOf<CartItem?>(null) }
     var showDiscountDialog by remember { mutableStateOf(false) }
     var showCustomerDialog by remember { mutableStateOf(false) }
     var showQuickAddCustomer by remember { mutableStateOf(false) }
@@ -686,6 +687,7 @@ fun BillingScreen(
                                 viewModel.updateItemQuantity(item.productId, item.quantityMillis + step)
                             },
                             onEditQuantity = { editingQtyItem = item },
+                            onEditPrice = { editingPriceItem = item },
                             onRemove = { viewModel.removeItem(item.productId) },
                             onSaveWalkInToCatalog = { viewModel.saveWalkInItemToCatalog(shopId, item) }
                         )
@@ -745,6 +747,14 @@ fun BillingScreen(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
+                    if (state.hasUnpricedCustomItems) {
+                        Text(
+                            text = "Enter ₹ price for walk-in item(s) before checkout",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -760,6 +770,7 @@ fun BillingScreen(
                         }
                         PrimaryButton(
                             text = stringResource(R.string.checkout_btn),
+                            enabled = !state.hasUnpricedCustomItems,
                             onClick = onProceedToPayment
                         )
                     }
@@ -1006,6 +1017,42 @@ fun BillingScreen(
         }
     }
 
+    editingPriceItem?.let { item ->
+        var priceText by remember(item.productId) {
+            mutableStateOf(
+                if (item.unitPricePaise > 0L) MoneyUtils.paiseToInputString(item.unitPricePaise) else ""
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { editingPriceItem = null },
+            title = { Text("Set Rate — ${item.name}") },
+            text = {
+                OutlinedTextField(
+                    value = priceText,
+                    onValueChange = { priceText = it },
+                    label = { Text("Rate per ${item.unit} (₹)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val paise = MoneyUtils.parseRupeesToPaise(priceText)
+                    if (paise != null && paise > 0L) {
+                        viewModel.updateItemUnitPrice(item.productId, paise)
+                        editingPriceItem = null
+                    }
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingPriceItem = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
     if (showClearCartConfirm) {
         com.omdkirana.app.core.ui.components.ConfirmationDialog(
             title = stringResource(R.string.clear_cart),
@@ -1075,6 +1122,7 @@ private fun CartItemRow(
     onDecrement: () -> Unit,
     onIncrement: () -> Unit,
     onEditQuantity: () -> Unit,
+    onEditPrice: () -> Unit = {},
     onRemove: () -> Unit,
     onSaveWalkInToCatalog: () -> Unit = {}
 ) {
@@ -1098,18 +1146,37 @@ private fun CartItemRow(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${MoneyUtils.formatPaise(item.unitPricePaise)} / ${item.unit}" +
-                            (if (item.effectiveDiscountPaise > 0L) " • -${MoneyUtils.formatPaise(item.effectiveDiscountPaise)}" else "") +
-                            (if (item.isCustomWalkIn) " • Walk-in" else ""),
+                        text = if (item.isCustomWalkIn && item.unitPricePaise <= 0L) {
+                            "Enter ₹ / ${item.unit} • Walk-in"
+                        } else {
+                            "${MoneyUtils.formatPaise(item.unitPricePaise)} / ${item.unit}" +
+                                (if (item.effectiveDiscountPaise > 0L) " • -${MoneyUtils.formatPaise(item.effectiveDiscountPaise)}" else "") +
+                                (if (item.isCustomWalkIn) " • Walk-in" else "")
+                        },
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (item.isCustomWalkIn && item.unitPricePaise <= 0L) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.clickable { onEditPrice() }
                     )
                     if (item.isCustomWalkIn) {
-                        TextButton(
-                            onClick = onSaveWalkInToCatalog,
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                        ) {
-                            Text("Save to Catalog", style = MaterialTheme.typography.labelSmall, color = PrimaryGreen)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (item.unitPricePaise <= 0L) {
+                                TextButton(
+                                    onClick = onEditPrice,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Enter ₹", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                            TextButton(
+                                onClick = onSaveWalkInToCatalog,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                            ) {
+                                Text("Save to Stock", style = MaterialTheme.typography.labelSmall, color = PrimaryGreen)
+                            }
                         }
                     }
                 }

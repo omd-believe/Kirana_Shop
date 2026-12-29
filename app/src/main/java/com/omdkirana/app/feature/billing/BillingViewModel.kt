@@ -46,6 +46,7 @@ data class BillingUiState(
     val subtotalPaise: Long get() = cartItems.sumOf { it.lineTotalPaise }
     val effectiveDiscountPaise: Long get() = discountPaise.coerceIn(0L, subtotalPaise)
     val grandTotalPaise: Long get() = (subtotalPaise - effectiveDiscountPaise).coerceAtLeast(0L)
+    val hasUnpricedCustomItems: Boolean get() = cartItems.any { it.isCustomWalkIn && it.unitPricePaise <= 0L }
 }
 
 class BillingViewModel(

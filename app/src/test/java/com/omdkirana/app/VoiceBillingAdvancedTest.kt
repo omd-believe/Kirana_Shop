@@ -9,6 +9,8 @@ import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
 import com.omdkirana.app.core.domain.CartItem
 import com.omdkirana.app.core.voice.VoiceBillingProcessor
+import com.omdkirana.app.core.voice.VoiceIntent
+import com.omdkirana.app.core.voice.VoiceIntentParser
 import com.omdkirana.app.core.voice.VoiceResolution
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -234,7 +236,7 @@ class VoiceBillingAdvancedTest {
     }
 
     @Test
-    fun walkInSpokenRateItemAndUnknownWithoutPrice() {
+    fun walkInSpokenRateItemAndUnlistedItemWithoutPriceAddedToDraft() {
         val walkIn = VoiceBillingProcessor.processTranscript("ek dhaniya 20 rupaye", catalog, emptyList())
         assertEquals(1, walkIn.size)
         assertTrue(walkIn[0] is VoiceResolution.WalkInCustomItem)
@@ -244,6 +246,77 @@ class VoiceBillingAdvancedTest {
 
         val noPrice = VoiceBillingProcessor.processTranscript("ek dhaniya", catalog, emptyList())
         assertEquals(1, noPrice.size)
-        assertTrue(noPrice[0] is VoiceResolution.UnknownProduct)
+        assertTrue(noPrice[0] is VoiceResolution.WalkInCustomItem)
+        assertEquals(0L, (noPrice[0] as VoiceResolution.WalkInCustomItem).unitPricePaise)
+    }
+
+    @Test
+    fun multiItemMarathiWithAndWithoutCommasAndBidirectionalOrders() {
+        val sakhar = ProductEntity(id = "p-sakhar", shopId = "shop-1", name = "Sakhar", unit = ProductUnits.KG, sellingPricePaise = 4400L)
+        val rava = ProductEntity(id = "p-rava", shopId = "shop-1", name = "Rava", unit = ProductUnits.KG, sellingPricePaise = 5200L)
+        val mith = ProductEntity(id = "p-mith", shopId = "shop-1", name = "Mith", unit = ProductUnits.KG, sellingPricePaise = 2400L)
+        val localCat = listOf(sakhar, rava, mith, parle10)
+
+        // 1. With commas (Marathi order)
+        val withCommas = VoiceBillingProcessor.processTranscript(
+            "sakhar don kilo, rava char kilo, mith ek pav",
+            localCat,
+            emptyList()
+        )
+        assertEquals(3, withCommas.size)
+        assertEquals(sakhar.id, (withCommas[0] as VoiceResolution.AddToCart).product.id)
+        assertEquals(2000L, (withCommas[0] as VoiceResolution.AddToCart).quantityMillis)
+        assertEquals(rava.id, (withCommas[1] as VoiceResolution.AddToCart).product.id)
+        assertEquals(4000L, (withCommas[1] as VoiceResolution.AddToCart).quantityMillis)
+        assertEquals(mith.id, (withCommas[2] as VoiceResolution.AddToCart).product.id)
+        assertEquals(250L, (withCommas[2] as VoiceResolution.AddToCart).quantityMillis)
+
+        // 2. Without commas (unpunctuated speech)
+        val noCommas = VoiceBillingProcessor.processTranscript(
+            "sakhar don kilo rava char kilo mith ek pav",
+            localCat,
+            emptyList()
+        )
+        assertEquals(3, noCommas.size)
+        assertEquals(2000L, (noCommas[0] as VoiceResolution.AddToCart).quantityMillis)
+        assertEquals(4000L, (noCommas[1] as VoiceResolution.AddToCart).quantityMillis)
+        assertEquals(250L, (noCommas[2] as VoiceResolution.AddToCart).quantityMillis)
+
+        // 3. Both word orders: "don kilo sakhar" AND "sakhar don kilo"
+        val qtyFirst = VoiceIntentParser.parse("don kilo sakhar")[0] as VoiceIntent.AddItem
+        val prodFirst = VoiceIntentParser.parse("sakhar don kilo")[0] as VoiceIntent.AddItem
+        assertEquals(qtyFirst.productQuery, prodFirst.productQuery)
+        assertEquals(2000L, qtyFirst.quantityMillis)
+        assertEquals(2000L, prodFirst.quantityMillis)
+
+        // 4. "two Parle-G" AND "Parle-G two biscuit"
+        val pBefore = VoiceIntentParser.parse("two Parle-G")[0] as VoiceIntent.AddItem
+        val pAfter = VoiceIntentParser.parse("Parle-G two biscuit")[0] as VoiceIntent.AddItem
+        assertEquals("parle g", pBefore.productQuery)
+        assertEquals(2000L, pBefore.quantityMillis)
+        assertEquals("parle g", pAfter.productQuery)
+        assertEquals(2000L, pAfter.quantityMillis)
+
+        // 5. "sugar two kg"
+        val engAfter = VoiceIntentParser.parse("sugar two kg")[0] as VoiceIntent.AddItem
+        assertEquals("sugar", engAfter.productQuery)
+        assertEquals(2000L, engAfter.quantityMillis)
+        assertEquals(ProductUnits.KG, engAfter.unit)
+
+        // 6. Misspelled/mispronounced matching: "sakkar", "parli ji", "meeth"
+        assertEquals(sakhar.id, (ProductMatcher.match("sakkar", localCat) as ProductMatchResult.ExactSingle).product.id)
+        assertEquals(parle10.id, (ProductMatcher.match("parli ji", listOf(parle10)) as ProductMatchResult.ExactSingle).product.id)
+        assertEquals(mith.id, (ProductMatcher.match("meeth", localCat) as ProductMatchResult.ExactSingle).product.id)
+
+        // 7. Unlisted item added cleanly alongside matched item
+        val mixed = VoiceBillingProcessor.processTranscript(
+            "don kilo sakhar ani ek dhaniya",
+            localCat,
+            emptyList()
+        )
+        assertEquals(2, mixed.size)
+        assertTrue(mixed[0] is VoiceResolution.AddToCart)
+        assertTrue(mixed[1] is VoiceResolution.WalkInCustomItem)
+        assertEquals(0L, (mixed[1] as VoiceResolution.WalkInCustomItem).unitPricePaise)
     }
 }

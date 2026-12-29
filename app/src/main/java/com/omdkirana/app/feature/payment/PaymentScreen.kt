@@ -80,7 +80,7 @@ fun PaymentScreen(
     val splitCashPaise = MoneyUtils.parseRupeesToPaise(splitCashInput) ?: 0L
     val splitUpiPaise = MoneyUtils.parseRupeesToPaise(splitUpiInput) ?: 0L
 
-    val (paidCash, paidUpi, creditPaise, changePaise, validationError) = when (mode) {
+    val (paidCash, paidUpi, creditPaise, changePaise, modeValidationError) = when (mode) {
         PaymentMode.CASH -> {
             val effectiveCash = cashTenderedPaise.coerceAtMost(payablePaise)
             val change = (cashTenderedPaise - payablePaise).coerceAtLeast(0L)
@@ -112,6 +112,12 @@ fun PaymentScreen(
             }
             PaymentCalc(splitCashPaise, splitUpiPaise, rem, 0L, err)
         }
+    }
+
+    val validationError = if (state.hasUnpricedCustomItems) {
+        "Enter ₹ price for all walk-in items before checkout"
+    } else {
+        modeValidationError
     }
 
     Scaffold(
