@@ -1,7 +1,9 @@
 package com.omdkirana.app.feature.billing
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
+import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -107,6 +109,23 @@ fun BillingScreen(
         container.salesRepository.observeHeldBills(shopId)
     }.collectAsState(initial = emptyList())
 
+    val systemSpeechLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        isVoiceListening = false
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isNotEmpty()) {
+                voiceErrorText = null
+                viewModel.processVoiceTranscript(shopId, spoken)
+            }
+        }
+    }
+
     val speechHelper = remember(shopId) {
         AndroidSpeechHelper(
             context = context,
@@ -120,6 +139,12 @@ fun BillingScreen(
             onError = { err ->
                 voicePartialText = null
                 voiceErrorText = err
+            },
+            onLaunchSystemSpeechIntent = { intent ->
+                runCatching { systemSpeechLauncher.launch(intent) }
+                    .onFailure {
+                        voiceErrorText = "Speech recognition unavailable on this device. Use search or barcode."
+                    }
             }
         )
     }
@@ -511,6 +536,21 @@ fun BillingScreen(
                             onEditQuantity = { editingQtyItem = item },
                             onRemove = { viewModel.removeItem(item.productId) }
                         )
+                    }
+                    if (products.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = stringResource(R.string.quick_add_products),
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(top = 12.dp)
+                            )
+                        }
+                        items(products.take(15), key = { "more_${it.id}" }) { product ->
+                            ProductCard(
+                                product = product,
+                                onClick = { viewModel.addProductToCart(product) }
+                            )
+                        }
                     }
                 }
             }

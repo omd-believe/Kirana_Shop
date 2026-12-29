@@ -5,6 +5,7 @@ import com.omdkirana.app.core.common.MoneyUtils
 import com.omdkirana.app.core.common.ProductUnits
 import com.omdkirana.app.core.database.entity.ProductEntity
 import com.omdkirana.app.core.database.entity.VoiceCorrectionEntity
+import com.omdkirana.app.core.domain.CartItem
 import com.omdkirana.app.core.voice.VoiceBillingProcessor
 import com.omdkirana.app.core.voice.VoiceResolution
 import org.junit.Assert.assertEquals
@@ -132,5 +133,16 @@ class VoiceBillingAdvancedTest {
         assertTrue(VoiceBillingProcessor.processTranscript("Pichla bill resume karo", catalog, emptyList())[0] is VoiceResolution.ResumeBill)
         assertTrue(VoiceBillingProcessor.processTranscript("Customer Rahul", catalog, emptyList())[0] is VoiceResolution.SelectCustomer)
         assertTrue(VoiceBillingProcessor.processTranscript("UPI payment", catalog, emptyList())[0] is VoiceResolution.SelectPayment)
+    }
+
+    @Test
+    fun multiProductCartPreservesAllDistinctProductsAndTotals() {
+        val cart = listOf(
+            CartItem(parle5.id, parle5.name, parle5.unit, parle5.sellingPricePaise, 0L, 2000L), // 2 * 5 = ₹10
+            CartItem(maggi.id, maggi.name, maggi.unit, maggi.sellingPricePaise, 0L, 1000L),   // 1 * 14 = ₹14
+            CartItem(shengdana.id, shengdana.name, shengdana.unit, 5000L, 0L, 500L)          // 0.5 kg * 50 = ₹25
+        )
+        assertEquals(3, cart.size)
+        assertEquals(4900L, cart.sumOf { it.lineTotalPaise })
     }
 }
